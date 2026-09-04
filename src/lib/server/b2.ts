@@ -195,6 +195,76 @@ export async function downloadFromB2(filePath: string): Promise<Buffer> {
 	return Buffer.from(await resp.arrayBuffer())
 }
 
+/** Deletes every version of one exact B2 key. Callers must validate ownership. */
+export async function deleteFileFromB2(fileName: string): Promise<void> {
+	const config = getB2Config()
+	const auth = await authorizeB2()
+	let startFileName: string | undefined = fileName
+	let startFileId: string | undefined
+	const seenCursors = new Set<string>()
+
+	for (;;) {
+		const response = await fetch(
+			auth.apiUrl + "/b2api/v2/b2_list_file_versions",
+			{
+				method: "POST",
+				headers: {
+					Authorization: auth.authorizationToken,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					bucketId: config.bucketId,
+					startFileName,
+					...(startFileId ? { startFileId } : {}),
+					prefix: fileName,
+					maxFileCount: 1000,
+				}),
+			},
+		)
+		if (response.status === 404) return
+		if (!response.ok)
+			throw new Error(`Could not list B2 file versions: ${response.status}`)
+		const page = (await response.json()) as {
+			files: { fileName: string; fileId: string }[]
+			nextFileName?: string | null
+			nextFileId?: string | null
+		}
+		for (const file of page.files) {
+			if (file.fileName !== fileName) continue
+			if (
+				typeof file.fileName !== "string" ||
+				file.fileName.length === 0 ||
+				typeof file.fileId !== "string" ||
+				file.fileId.length === 0
+			)
+				throw new Error("B2 returned a malformed exact file version")
+			const deleted = await fetch(
+				auth.apiUrl + "/b2api/v2/b2_delete_file_version",
+				{
+					method: "POST",
+					headers: {
+						Authorization: auth.authorizationToken,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						fileName: file.fileName,
+						fileId: file.fileId,
+					}),
+				},
+			)
+			if (deleted.status !== 404 && !deleted.ok)
+				throw new Error(`Could not delete B2 file version: ${deleted.status}`)
+		}
+		if (!page.nextFileName) return
+		const cursor = `${page.nextFileName}\0${page.nextFileId ?? ""}`
+		if (seenCursors.has(cursor))
+			throw new Error("B2 file version pagination repeated a cursor")
+		seenCursors.add(cursor)
+		startFileName = page.nextFileName
+		startFileId = page.nextFileId ?? undefined
+	}
+}
+
 /**
  * Get the public URL for a file in B2.
  * Note: This assumes the bucket has public access enabled.

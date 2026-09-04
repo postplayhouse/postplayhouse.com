@@ -9,6 +9,7 @@ import {
 } from "$lib/bios"
 
 const PENDING_BIOS_STORE = "pending-bios"
+const MAX_CAS_ATTEMPTS = 10
 
 export const pendingBioSchema = z.strictObject({
 	position: z.number(),
@@ -51,6 +52,19 @@ const stateSchema = z.strictObject({
 	pending: pendingBioReadSchema.optional(),
 	approvedFromRevision: z.string().optional(),
 	rejectedRevision: z.string().optional(),
+	rejectionReceipt: z
+		.strictObject({
+			revision: z.string(),
+			cleanupKey: z.string().optional(),
+			position: z.number(),
+			firstName: z.string(),
+			lastName: z.string(),
+			email: z.string(),
+			adminPosition: z.number(),
+			reason: z.string().optional(),
+			notified: z.boolean().default(false),
+		})
+		.optional(),
 })
 type BioState = z.infer<typeof stateSchema>
 
@@ -117,7 +131,7 @@ export async function savePendingBio(
 ): Promise<void> {
 	const validatedBio = pendingBioSchema.parse(bio)
 	const store = getBiosStore()
-	for (;;) {
+	for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
 		const current = await ensureState(season, validatedBio.position)
 		const next = { ...(current?.state ?? {}), pending: validatedBio }
 		const result = await store.setJSON(
@@ -127,6 +141,7 @@ export async function savePendingBio(
 		)
 		if (result.modified) return
 	}
+	throw new Error("Could not save pending bio after repeated conflicts")
 }
 
 export async function getPendingBio(
@@ -142,21 +157,106 @@ export async function rejectBio(
 	season: number,
 	position: number,
 	revision: string,
-): Promise<{ status: "applied"; bio: PendingBio } | null> {
+	adminPosition: number,
+	reason?: string,
+): Promise<
+	| {
+			status: "applied" | "already-applied"
+			receipt: NonNullable<BioState["rejectionReceipt"]>
+	  }
+	| { status: "finalized" }
+	| null
+> {
 	const store = getBiosStore()
 	const current = await ensureState(season, position)
 	if (!current) return null
-	if (current.state.rejectedRevision === revision) return null
+	if (current.state.rejectionReceipt?.revision === revision)
+		return {
+			status: "already-applied",
+			receipt: current.state.rejectionReceipt,
+		}
+	if (current.state.rejectedRevision === revision)
+		return { status: "finalized" }
 	if (current.revision !== revision || !current.state.pending) return null
+	// One durable receipt owns the cleanup/notification workflow. A newer pending
+	// bio must remain reviewable until that older workflow is finalized.
+	if (current.state.rejectionReceipt) return null
 	const bio = current.state.pending
+	const expectedPrefix = `originals/${season}/`
+	const name = bio.originalImageUrl.startsWith(expectedPrefix)
+		? bio.originalImageUrl.slice(expectedPrefix.length)
+		: ""
+	const cleanupKey =
+		/^[A-Za-z0-9_-]+\.(?:avif|gif|heif|jpeg|jpg|png|webp)$/i.test(name)
+			? `${expectedPrefix}${name}`
+			: undefined
+	const receipt = {
+		revision,
+		...(cleanupKey ? { cleanupKey } : {}),
+		position: bio.position,
+		firstName: bio.firstName,
+		lastName: bio.lastName,
+		email: bio.email,
+		adminPosition,
+		...(reason?.trim() ? { reason: reason.trim() } : {}),
+		notified: false,
+	}
 	const { pending: _pending, ...rest } = current.state
 	const result = await store.setJSON(
 		stateKey(season, position),
-		{ ...rest, rejectedRevision: revision },
+		{ ...rest, rejectedRevision: revision, rejectionReceipt: receipt },
 		{ onlyIfMatch: revision },
 	)
-	return result.modified ? { status: "applied", bio } : null
+	return result.modified ? { status: "applied", receipt } : null
 }
+
+async function updateRejectionReceipt(
+	season: number,
+	position: number,
+	revision: string,
+	operation: "mark-notified" | "finalize-notified" | "finalize-after-attempt",
+): Promise<boolean> {
+	const store = getBiosStore()
+	for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+		const current = await ensureState(season, position)
+		if (!current) return false
+		const receipt = current.state.rejectionReceipt
+		const finalize = operation !== "mark-notified"
+		if (!receipt || receipt.revision !== revision)
+			return finalize && current.state.rejectedRevision === revision
+		if (operation === "finalize-notified" && !receipt.notified) return false
+		const { rejectionReceipt: _receipt, ...rest } = current.state
+		const next = finalize
+			? rest
+			: { ...rest, rejectionReceipt: { ...receipt, notified: true } }
+		const result = await store.setJSON(stateKey(season, position), next, {
+			onlyIfMatch: current.revision,
+		})
+		if (result.modified) return true
+	}
+	throw new Error("Could not update rejection receipt after repeated conflicts")
+}
+
+export const markRejectionNotified = (
+	season: number,
+	position: number,
+	revision: string,
+) => updateRejectionReceipt(season, position, revision, "mark-notified")
+
+export const finalizeRejection = (
+	season: number,
+	position: number,
+	revision: string,
+	notification: "notified" | "attempted",
+) =>
+	updateRejectionReceipt(
+		season,
+		position,
+		revision,
+		notification === "notified"
+			? "finalize-notified"
+			: "finalize-after-attempt",
+	)
 
 export async function listPendingBios(
 	season: number,

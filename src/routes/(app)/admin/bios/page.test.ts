@@ -256,4 +256,40 @@ describe("admin bio approvals page", () => {
 			}),
 		)
 	})
+
+	it("keeps a cleanup failure in the open modal for retry", async () => {
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(json({ bios: [bio] }))
+			.mockResolvedValueOnce(new Response(new Blob(["image"])))
+			.mockResolvedValueOnce(
+				json(
+					{ message: "Bio rejected, but original cleanup failed" },
+					{ status: 503 },
+				),
+			)
+		const view = render(Page)
+		await fireEvent.input(view.getByLabelText("Passphrase"), {
+			target: { value: "admin" },
+		})
+		await fireEvent.submit(
+			view.getByRole("button", { name: "Load pending bios" }),
+		)
+		await waitFor(() =>
+			expect(view.getByRole("button", { name: "Reject" })).toBeInTheDocument(),
+		)
+		await fireEvent.click(view.getByRole("button", { name: "Reject" }))
+		await fireEvent.click(
+			view.getByRole("button", { name: "Permanently reject" }),
+		)
+
+		await waitFor(() =>
+			expect(view.getByRole("dialog")).toHaveTextContent(
+				"Bio rejected, but original cleanup failed",
+			),
+		)
+		expect(
+			view.getByRole("button", { name: "Permanently reject" }),
+		).toBeEnabled()
+		expect(view.getByRole("button", { name: "Reject" })).toBeInTheDocument()
+	})
 })

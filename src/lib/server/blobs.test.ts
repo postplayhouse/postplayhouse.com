@@ -57,8 +57,10 @@ import {
 	getApprovedBio,
 	getApprovalForRevision,
 	getPendingBio,
+	finalizeRejection,
 	listApprovedBios,
 	listPendingBios,
+	markRejectionNotified,
 	rejectBio,
 	savePendingBio,
 	approvedBioSchema,
@@ -145,7 +147,7 @@ describe("canonical bio transitions", () => {
 		await savePendingBio(2027, a)
 		const reviewedA = await getPendingBio(2027, 7)
 		await savePendingBio(2027, b)
-		expect(await rejectBio(2027, 7, reviewedA!.revision)).toBeNull()
+		expect(await rejectBio(2027, 7, reviewedA!.revision, 3)).toBeNull()
 		expect(await getPendingBio(2027, 7)).toMatchObject(b)
 	})
 
@@ -217,9 +219,9 @@ describe("canonical bio transitions", () => {
 			approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, []),
 		).rejects.toThrow("write failed")
 		mock.store.setJSON.mockResolvedValueOnce({ modified: false, etag: "v1" })
-		expect(await rejectBio(2027, 7, pending!.revision)).toBeNull()
+		expect(await rejectBio(2027, 7, pending!.revision, 3)).toBeNull()
 		mock.store.setJSON.mockRejectedValueOnce(new Error("write failed"))
-		await expect(rejectBio(2027, 7, pending!.revision)).rejects.toThrow(
+		await expect(rejectBio(2027, 7, pending!.revision, 3)).rejects.toThrow(
 			"write failed",
 		)
 	})
@@ -242,14 +244,101 @@ describe("canonical bio transitions", () => {
 		expect(await getApprovalForRevision(2027, 7, pending!.revision)).toBeNull()
 	})
 
-	it("does not apply the same rejection twice", async () => {
+	it("returns the same rejection receipt for cleanup retries", async () => {
 		await savePendingBio(2027, a)
 		const pending = await getPendingBio(2027, 7)
-		expect((await rejectBio(2027, 7, pending!.revision))?.status).toBe(
+		expect((await rejectBio(2027, 7, pending!.revision, 3))?.status).toBe(
 			"applied",
 		)
-		expect(await rejectBio(2027, 7, pending!.revision)).toBeNull()
+		expect((await rejectBio(2027, 7, pending!.revision, 3))?.status).toBe(
+			"already-applied",
+		)
 	})
+
+	it.each([
+		["local historical", "src/images/people/2027/a.jpg"],
+		["other season", "originals/2026/a.jpg"],
+		["traversal", "originals/2027/../a.jpg"],
+		["URL", "https://example.com/originals/2027/a.jpg"],
+		["unsupported", "originals/2027/a.bmp"],
+	])(
+		"does not authorize cleanup for %s input",
+		async (_label, originalImageUrl) => {
+			await savePendingBio(2027, { ...a, originalImageUrl })
+			const pending = await getPendingBio(2027, 7)
+			const result = await rejectBio(2027, 7, pending!.revision, 3)
+			expect(result?.status).toBe("applied")
+			if (result?.status !== "finalized")
+				expect(result?.receipt.cleanupKey).toBeUndefined()
+		},
+	)
+
+	it.each(["avif", "gif", "heif", "jpeg", "jpg", "png", "webp"])(
+		"authorizes exact current-season legacy .%s cleanup",
+		async (extension) => {
+			await savePendingBio(2027, {
+				...a,
+				originalImageUrl: `originals/2027/id.${extension}`,
+			})
+			const pending = await getPendingBio(2027, 7)
+			const result = await rejectBio(2027, 7, pending!.revision, 3)
+			expect(result).toMatchObject({
+				receipt: { cleanupKey: `originals/2027/id.${extension}` },
+			})
+		},
+	)
+
+	it("stores, marks, and finalizes an exact safe cleanup receipt without removing a resubmission", async () => {
+		await savePendingBio(2027, {
+			...a,
+			originalImageUrl: "originals/2027/id.heif",
+		})
+		const pending = await getPendingBio(2027, 7)
+		const result = await rejectBio(2027, 7, pending!.revision, 3, " reason ")
+		expect(result).toMatchObject({
+			status: "applied",
+			receipt: { cleanupKey: "originals/2027/id.heif", reason: "reason" },
+		})
+		await savePendingBio(2027, b)
+		const bRevision = (await getPendingBio(2027, 7))!.revision
+		expect(await rejectBio(2027, 7, bRevision, 3)).toBeNull()
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+		expect(await markRejectionNotified(2027, 7, pending!.revision)).toBe(true)
+		expect(
+			await finalizeRejection(2027, 7, pending!.revision, "notified"),
+		).toBe(true)
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+	})
+
+	it.each(["notified", "attempted"] as const)(
+		"%s finalization CAS retry preserves a concurrently installed pending bio",
+		async (notification) => {
+			await savePendingBio(2027, a)
+			const pending = await getPendingBio(2027, 7)
+			await rejectBio(2027, 7, pending!.revision, 3)
+			if (notification === "notified")
+				await markRejectionNotified(2027, 7, pending!.revision)
+			mock.store.setJSON.mockImplementationOnce(async () => {
+				const current = mock.values.get("2027/state/7")!
+				mock.values.set("2027/state/7", {
+					data: { ...(current.data as object), pending: b },
+					etag: "concurrent-b",
+				})
+				return { modified: false, etag: "concurrent-b" }
+			})
+
+			expect(
+				await finalizeRejection(2027, 7, pending!.revision, notification),
+			).toBe(true)
+			expect(await getPendingBio(2027, 7)).toMatchObject(b)
+			const state = mock.values.get("2027/state/7")!.data as Record<
+				string,
+				unknown
+			>
+			expect(state.rejectionReceipt).toBeUndefined()
+			expect(state.rejectedRevision).toBe(pending!.revision)
+		},
+	)
 
 	it("discovers distinct canonical and legacy positions and skips invalid suffixes", async () => {
 		mock.values.set("2027/state/7", { data: { pending: a }, etag: "state-7" })
