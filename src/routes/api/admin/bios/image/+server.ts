@@ -24,21 +24,10 @@ const contentTypes: Record<string, string> = {
 	webp: "image/webp",
 }
 
-function authenticatedRequest(request: Request, url: URL): Request {
-	if (request.headers.has("Authorization")) return request
-
-	const queryAuth = url.searchParams.get("auth")
-	if (!queryAuth) return request
-
-	const headers = new Headers(request.headers)
-	headers.set("Authorization", queryAuth)
-	return new Request(request, { headers })
-}
-
 export const GET = async ({ request, url }) => {
 	let auth
 	try {
-		auth = individualPassphraseDetails(authenticatedRequest(request, url))
+		auth = individualPassphraseDetails(request)
 	} catch {
 		return error(403, { message: "Invalid passphrase" })
 	}

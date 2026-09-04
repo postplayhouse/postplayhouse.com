@@ -127,7 +127,7 @@ test.describe("Admin bio approval UI", () => {
 		page,
 	}) => {
 		const { admin, member } = configuredPassphrases()
-		const imageRequests: URL[] = []
+		const imageRequests: Array<{ url: URL; authorization?: string }> = []
 		await page.route("**/api/admin/bios", async (route) => {
 			if (route.request().headers().authorization === sanitized(admin)) {
 				await route.fulfill({ json: { bios: pendingBios } })
@@ -139,7 +139,10 @@ test.describe("Admin bio approval UI", () => {
 			}
 		})
 		await page.route("**/api/admin/bios/image?*", async (route) => {
-			imageRequests.push(new URL(route.request().url()))
+			imageRequests.push({
+				url: new URL(route.request().url()),
+				authorization: route.request().headers().authorization,
+			})
 			await route.fulfill({ body: "image", contentType: "image/jpeg" })
 		})
 
@@ -179,13 +182,13 @@ test.describe("Admin bio approval UI", () => {
 			"strong",
 		)
 		const portrait = ada.getByRole("img", { name: "portrait of Ada Lovelace" })
-		await expect(portrait).toHaveAttribute(
-			"src",
-			`/api/admin/bios/image?path=originals%2F2027%2Fada-lovelace.jpg&auth=${sanitized(admin)}`,
-		)
+		await expect(portrait).toHaveAttribute("src", /^blob:/)
+		expect(await portrait.getAttribute("src")).not.toContain(sanitized(admin))
 		await expect.poll(() => imageRequests.length).toBeGreaterThan(0)
-		expect(imageRequests[0].pathname).toBe("/api/admin/bios/image")
-		expect(imageRequests[0].searchParams.get("auth")).toBe(sanitized(admin))
+		expect(imageRequests[0].url.pathname).toBe("/api/admin/bios/image")
+		expect(imageRequests[0].url.searchParams.get("auth")).toBeNull()
+		expect(imageRequests[0].url.href).not.toContain(sanitized(admin))
+		expect(imageRequests[0].authorization).toBe(sanitized(admin))
 	})
 
 	test("approves with reviewed content and an explicit group patch", async ({

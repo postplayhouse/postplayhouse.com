@@ -1,8 +1,5 @@
 <script lang="ts" module>
-	import { marked } from "marked"
 	import { type Person, toPerson } from "$models/Person"
-
-	marked.setOptions({ smartypants: true })
 </script>
 
 <script lang="ts">
@@ -198,19 +195,19 @@
 				<h3 class="text-2xl">{person.name}</h3>
 
 				{#if person.location}
-					{@html marked.parseInline(person.location)}
+					{person.location}
 				{/if}
 
 				{#if person.positions.length > 0}
 					<p class="my-8">
 						{#each person.positions as position}
-							{@html position.replace(/---/g, "&mdash;")}<br />
+							{position.replaceAll("---", "—")}<br />
 						{/each}
 					</p>
 				{:else if person.productionPositions.length > 0 || person.roles.length > 0 || person.staffPositions.length > 0}
 					<p class="my-8">
 						{#each person.staffPositions as position}
-							{@html position.replace(/---/g, "&mdash;")}<br />
+							{position.replaceAll("---", "—")}<br />
 						{/each}
 
 						{#each person.productionPositions as position}
@@ -273,9 +270,10 @@
 				{#if showShortBio[person.id]}
 					<Markdown
 						source={person.programBio || "(no program bio actually exists)"}
+						allowHtml={false}
 					/>
 				{:else}
-					<Markdown source={person.bio} />
+					<Markdown source={person.bio} allowHtml={false} />
 				{/if}
 			</div>
 		</div>

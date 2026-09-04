@@ -72,14 +72,11 @@ describe("GET /api/admin/bios/image", () => {
 		expect(mocks.downloadFromB2).toHaveBeenCalledWith(path)
 	})
 
-	test("accepts query authentication and serves approved local headshots", async () => {
-		const response = await request("src/images/people/2015/ellen-feldges.jpg", {
-			queryAuth: "admin",
-		})
-
-		expect(response.status).toBe(200)
-		expect(response.headers.get("Content-Type")).toBe("image/jpeg")
-		expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0)
+	test("rejects query authentication before accessing storage", async () => {
+		await expect(
+			request("originals/2027/jane-doe.jpg", { queryAuth: "admin" }),
+		).rejects.toMatchObject({ status: 403 })
+		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
 	})
 
 	test.each([

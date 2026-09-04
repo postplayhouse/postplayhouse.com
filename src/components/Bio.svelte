@@ -66,13 +66,13 @@
 				<!-- Always use localPerson.positions by itself if it exists -->
 				{#each person.positions as position}
 					<li class="pl-4 [text-indent:calc(var(--spacing)*-4)]">
-						{@html position.replace("---", "&mdash;")}
+						{position.replaceAll("---", "—")}
 					</li>
 				{/each}
 			{:else}
 				{#each person.staffPositions as position}
 					<li class="pl-4 [text-indent:calc(var(--spacing)*-4)]">
-						{@html position.replace("---", "&mdash;")}
+						{position.replaceAll("---", "—")}
 					</li>
 				{/each}
 
@@ -103,5 +103,6 @@
 		</ul>
 	</div>
 
-	<Markdown source={person.bio} />
+	<!-- Bios can contain legacy member-submitted content, so never trust raw HTML. -->
+	<Markdown source={person.bio} allowHtml={false} />
 </div>

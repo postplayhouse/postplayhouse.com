@@ -30,6 +30,8 @@ function json(body: unknown, init?: ResponseInit) {
 describe("admin bio approvals page", () => {
 	beforeEach(() => {
 		vi.stubGlobal("fetch", vi.fn())
+		vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:protected-image")
+		vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
 		Element.prototype.animate = vi.fn().mockReturnValue({
 			cancel: vi.fn(),
 			onfinish: null,
@@ -42,7 +44,9 @@ describe("admin bio approvals page", () => {
 	})
 
 	it("authenticates with a sanitized passphrase and renders the pending record", async () => {
-		vi.mocked(fetch).mockResolvedValueOnce(json({ bios: [bio] }))
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(json({ bios: [bio] }))
+			.mockResolvedValueOnce(new Response(new Blob(["image"])))
 		const view = render(Page)
 
 		await fireEvent.input(view.getByLabelText("Passphrase"), {
@@ -71,10 +75,18 @@ describe("admin bio approvals page", () => {
 			(view.getByLabelText("Production positions") as HTMLTextAreaElement)
 				.value,
 		).toContain('"Programmer"')
-		const image = view.getByAltText("portrait of Ada Lovelace")
-		expect(image).toHaveAttribute(
-			"src",
-			"/api/admin/bios/image?path=originals%2F2027%2Fada-lovelace.jpg&auth=adminsecret",
+		await waitFor(() =>
+			expect(view.getByAltText("portrait of Ada Lovelace")).toHaveAttribute(
+				"src",
+				"blob:protected-image",
+			),
+		)
+		const imageCall = vi.mocked(fetch).mock.calls[1]
+		expect(imageCall[0]).toBe(
+			"/api/admin/bios/image?path=originals%2F2027%2Fada-lovelace.jpg",
+		)
+		expect((imageCall[1]?.headers as Headers).get("Authorization")).toBe(
+			"adminsecret",
 		)
 	})
 
@@ -109,6 +121,7 @@ describe("admin bio approvals page", () => {
 	it("edits all submitted content and groups in the approval contract", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(json({ bios: [bio] }))
+			.mockResolvedValueOnce(new Response(new Blob(["image"])))
 			.mockResolvedValueOnce(
 				json({ success: true, bio, optimizedImageUrl: "optimized.jpg" }),
 			)
@@ -171,7 +184,7 @@ describe("admin bio approvals page", () => {
 			expect(view.getByText("There are no pending bios.")).toBeInTheDocument(),
 		)
 
-		const approveCall = vi.mocked(fetch).mock.calls[1]
+		const approveCall = vi.mocked(fetch).mock.calls[2]
 		expect(approveCall[0]).toBe("/api/admin/bios/approve")
 		expect(JSON.parse(approveCall[1]?.body as string)).toEqual({
 			position: 12,
@@ -201,6 +214,7 @@ describe("admin bio approvals page", () => {
 	it("confirms rejection, sends the optional reason, and removes a deleted record on a Basecamp failure", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(json({ bios: [bio] }))
+			.mockResolvedValueOnce(new Response(new Blob(["image"])))
 			.mockResolvedValueOnce(
 				json(
 					{ message: "Bio rejected, but Basecamp notification failed" },
@@ -232,7 +246,7 @@ describe("admin bio approvals page", () => {
 		await waitFor(() =>
 			expect(view.getByText("There are no pending bios.")).toBeInTheDocument(),
 		)
-		expect(vi.mocked(fetch).mock.calls[1][1]?.body).toBe(
+		expect(vi.mocked(fetch).mock.calls[2][1]?.body).toBe(
 			JSON.stringify({ position: 12, reason: "Please revise." }),
 		)
 	})

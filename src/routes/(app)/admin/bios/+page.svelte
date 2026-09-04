@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from "svelte"
+	import { onDestroy, tick } from "svelte"
 	import Bio from "$components/Bio.svelte"
 	import Modal from "$components/Modal/Modal.svelte"
 	import { sanitizedPassphrase } from "$helpers"
@@ -63,6 +63,16 @@
 	let purgePending = $state(false)
 	let purgeResult: PurgeResult | undefined = $state()
 	let purgeMessage = $state("")
+	let imageUrls: Record<number, string> = $state({})
+	let imageLoadGeneration = 0
+
+	function clearImageUrls() {
+		imageLoadGeneration += 1
+		for (const url of Object.values(imageUrls)) URL.revokeObjectURL(url)
+		imageUrls = {}
+	}
+
+	onDestroy(clearImageUrls)
 
 	function responseMessage(body: unknown, fallback: string) {
 		if (
@@ -96,6 +106,7 @@
 		authorization = sanitizedPassphrase(passphrase)
 
 		try {
+			clearImageUrls()
 			const response = await fetch("/api/admin/bios", {
 				headers: authHeaders(),
 			})
@@ -131,11 +142,40 @@
 			)
 			pageState = "authenticated"
 			pageMessage = `${bios.length} pending ${bios.length === 1 ? "bio" : "bios"} loaded.`
+			void loadImages(bios)
 		} catch {
 			pageMessage =
 				"Unable to load pending bios. Check your connection and try again."
 			pageState = "error"
 		}
+	}
+
+	async function loadImages(pendingBios: PendingBio[]) {
+		const generation = imageLoadGeneration
+		await Promise.all(
+			pendingBios.map(async (bio) => {
+				try {
+					const query = new URLSearchParams({ path: bio.originalImageUrl })
+					const response = await fetch(`/api/admin/bios/image?${query}`, {
+						headers: authHeaders(),
+					})
+					if (!response.ok) return
+					const objectUrl = URL.createObjectURL(await response.blob())
+					if (
+						generation !== imageLoadGeneration ||
+						!bios.some(({ position }) => position === bio.position)
+					) {
+						URL.revokeObjectURL(objectUrl)
+						return
+					}
+					if (imageUrls[bio.position])
+						URL.revokeObjectURL(imageUrls[bio.position])
+					imageUrls[bio.position] = objectUrl
+				} catch {
+					// The review remains usable if an individual image cannot be loaded.
+				}
+			}),
+		)
 	}
 
 	function previewPerson(bio: PendingBio) {
@@ -147,7 +187,7 @@
 
 		return {
 			name: `${bio.firstName} ${bio.lastName}`.trim(),
-			image: imageUrl(bio),
+			image: imageUrls[bio.position] ?? "",
 			location: bio.location,
 			positions: [],
 			staffPositions: bio.staffPositions ?? [],
@@ -157,15 +197,9 @@
 		}
 	}
 
-	function imageUrl(bio: PendingBio) {
-		const query = new URLSearchParams({
-			path: bio.originalImageUrl,
-			auth: authorization,
-		})
-		return `/api/admin/bios/image?${query}`
-	}
-
 	function removeBio(position: number) {
+		if (imageUrls[position]) URL.revokeObjectURL(imageUrls[position])
+		delete imageUrls[position]
 		bios = bios.filter((bio) => bio.position !== position)
 	}
 
