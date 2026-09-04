@@ -2,7 +2,7 @@ import { mdsvex } from "mdsvex"
 import mdsvexConfig from "./mdsvex.config.js"
 import adapter from "@sveltejs/adapter-netlify"
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte"
-import { entries } from "./src/data/seasons.ts"
+import { entries } from "./src/data/seasons.js"
 
 import "./env.js" // Side effect: ensure PUBLIC_BUILD_URL is known to svelte-check
 
