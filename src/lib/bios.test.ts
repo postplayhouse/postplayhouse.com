@@ -23,6 +23,7 @@ describe("bio contracts", () => {
 	])("accepts the documented group patch %j", (metadata, groups) => {
 		const result = approveBioRequestSchema.parse({
 			position: 12,
+			revision: "etag-1",
 			reviewed,
 			metadata,
 		})

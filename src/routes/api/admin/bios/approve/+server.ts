@@ -3,7 +3,11 @@ import {
 	individualPassphraseDetails,
 	isAdmin,
 } from "../../../bio-submission/passphraseHelpers.js"
-import { getPendingBio, approveBio } from "$lib/server/blobs"
+import {
+	getPendingBio,
+	getApprovalForRevision,
+	approveBio,
+} from "$lib/server/blobs"
 import { approveBioRequestSchema } from "$lib/bios"
 import { checkedInGroups } from "$lib/server/bioMetadata"
 import { downloadFromB2, uploadBufferToB2 } from "$lib/server/b2"
@@ -14,6 +18,7 @@ import {
 import { season } from "$data/seasons"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
+import { createHash } from "node:crypto"
 
 export const POST = async ({ request }) => {
 	// Validate admin access
@@ -44,7 +49,24 @@ export const POST = async ({ request }) => {
 	const pendingBio = await getPendingBio(season, bioPosition)
 
 	if (!pendingBio) {
+		const priorApproval = await getApprovalForRevision(
+			season,
+			bioPosition,
+			body.revision,
+		)
+		if (priorApproval) {
+			return json({
+				success: true,
+				bio: priorApproval,
+				optimizedImageUrl: priorApproval.optimizedImageUrl,
+			})
+		}
 		return error(404, { message: "Pending bio not found" })
+	}
+	if (pendingBio.revision !== body.revision) {
+		return error(409, {
+			message: "Pending bio changed; reload before approving",
+		})
 	}
 
 	try {
@@ -64,10 +86,20 @@ export const POST = async ({ request }) => {
 		const optimizedBuffer = await processHeadshotImage(imageBuffer)
 
 		// Step 3: Upload optimized image to B2
-		const optimizedPath = getOptimizedImagePath(
+		const baseOptimizedPath = getOptimizedImagePath(
 			season,
 			pendingBio.firstName,
 			pendingBio.lastName,
+		)
+		// ETags are opaque and may contain unsafe path characters. A digest keeps
+		// each reviewed revision immutable while retaining the legacy path shape.
+		const revisionToken = createHash("sha256")
+			.update(pendingBio.revision)
+			.digest("hex")
+			.slice(0, 20)
+		const optimizedPath = baseOptimizedPath.replace(
+			/\.jpg$/,
+			`-${revisionToken}.jpg`,
 		)
 		await uploadBufferToB2(optimizedBuffer, optimizedPath, "image/jpeg")
 
@@ -75,16 +107,22 @@ export const POST = async ({ request }) => {
 		const approvedBy = `admin-position-${adminPosition}`
 		const approvedBio = await approveBio(
 			season,
-			bioPosition,
+			pendingBio,
 			approvedBy,
 			optimizedPath,
 			body.reviewed,
 			body.metadata.groups ?? checkedInGroups(season, bioPosition),
 		)
+		if (!approvedBio) {
+			return json(
+				{ message: "Pending bio changed; approval was not applied" },
+				{ status: 409 },
+			)
+		}
 
 		return json({
 			success: true,
-			bio: approvedBio,
+			bio: approvedBio.bio,
 			optimizedImageUrl: optimizedPath,
 		})
 	} catch (err) {

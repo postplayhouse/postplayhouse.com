@@ -40,6 +40,7 @@ const groupsPatchSchema = z
 
 export const approveBioRequestSchema = z.strictObject({
 	position: z.number().int().positive(),
+	revision: z.string().min(1),
 	reviewed: editableBioSchema,
 	metadata: z.strictObject({
 		// Omitted preserves YAML, [] clears it, and a nonempty array replaces it.

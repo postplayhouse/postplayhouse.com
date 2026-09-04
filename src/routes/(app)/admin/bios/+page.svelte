@@ -7,6 +7,7 @@
 
 	type PendingBio = {
 		position: number
+		revision: string
 		firstName: string
 		lastName: string
 		location: string
@@ -272,6 +273,7 @@
 				headers: authHeaders(true),
 				body: JSON.stringify({
 					position: bio.position,
+					revision: bio.revision,
 					reviewed,
 					metadata: groupsChanged[bio.position]
 						? { groups: selectedGroups[bio.position] }
@@ -335,6 +337,7 @@
 				headers: authHeaders(true),
 				body: JSON.stringify({
 					position: bio.position,
+					revision: bio.revision,
 					...(reason ? { reason } : {}),
 				}),
 			})

@@ -4,13 +4,14 @@ import {
 	individualPassphraseDetails,
 	isAdmin,
 } from "../../../bio-submission/passphraseHelpers.js"
-import { deletePendingBio, getPendingBio } from "$lib/server/blobs"
+import { rejectBio } from "$lib/server/blobs"
 import { season } from "$data/seasons"
 import { sendMessageToChatRoom } from "../../../basecamp.server"
 
 const rejectionSchema = z
 	.object({
 		position: z.number().int().positive(),
+		revision: z.string().min(1),
 		reason: z.string().optional(),
 	})
 	.strict()
@@ -46,25 +47,21 @@ export const POST = async ({ request, fetch }) => {
 		})
 	}
 
-	const { position, reason } = parsedBody.data
-	let pendingBio
+	const { position, revision, reason } = parsedBody.data
+	let transition
 	try {
-		pendingBio = await getPendingBio(season, position)
+		transition = await rejectBio(season, position, revision)
 	} catch (err) {
 		console.error("Failed to fetch pending bio for rejection:", err)
 		return error(500, { message: "Failed to fetch pending bio" })
 	}
 
-	if (!pendingBio) {
-		return error(404, { message: "Pending bio not found" })
+	if (!transition) {
+		return error(409, {
+			message: "Pending bio changed; rejection was not applied",
+		})
 	}
-
-	try {
-		await deletePendingBio(season, position)
-	} catch (err) {
-		console.error("Failed to delete rejected pending bio:", err)
-		return error(500, { message: "Failed to delete pending bio" })
-	}
+	const pendingBio = transition.bio
 
 	const content = [
 		`Admin position ${adminPosition} rejected the bio submitted by ${pendingBio.firstName} ${pendingBio.lastName} (position ${pendingBio.position}, ${pendingBio.email}).`,

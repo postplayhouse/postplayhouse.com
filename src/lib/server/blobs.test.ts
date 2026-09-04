@@ -1,210 +1,347 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const privateEnv = vi.hoisted(() => ({
+const env = vi.hoisted(() => ({
 	CONTEXT: "deploy-preview" as string | undefined,
 	PLAYWRIGHT_TEST: "false",
 }))
-
-const netlifyBlobs = vi.hoisted(() => {
-	function createStore() {
+const mock = vi.hoisted(() => {
+	let version = 0
+	function createStore(values: Map<string, { data: unknown; etag: string }>) {
 		return {
-			setJSON: vi.fn(async () => {}),
-			get: vi.fn(),
-			delete: vi.fn(async () => {}),
-			list: vi.fn(),
+			getWithMetadata: vi.fn(async (key: string) => values.get(key) ?? null),
+			get: vi.fn(async (_key: string): Promise<unknown> => null),
+			list: vi.fn(async (_options?: { prefix?: string }) => ({
+				blobs: [] as { key: string }[],
+			})),
+			setJSON: vi.fn(
+				async (
+					key: string,
+					data: unknown,
+					options?: { onlyIfNew?: boolean; onlyIfMatch?: string },
+				) => {
+					const old = values.get(key)
+					if (
+						(options?.onlyIfNew && old) ||
+						(options?.onlyIfMatch && old?.etag !== options.onlyIfMatch)
+					)
+						return { modified: false, etag: old?.etag ?? "" }
+					const etag = `v${++version}`
+					values.set(key, { data, etag })
+					return { modified: true, etag }
+				},
+			),
 		}
 	}
-
-	const persistentStore = createStore()
-	const deployStore = createStore()
-
+	const values = new Map<string, { data: unknown; etag: string }>()
+	const persistentValues = new Map<string, { data: unknown; etag: string }>()
+	const store = createStore(values)
+	const persistentStore = createStore(persistentValues)
 	return {
+		values,
+		persistentValues,
+		store,
 		persistentStore,
-		deployStore,
 		getStore: vi.fn(() => persistentStore),
-		getDeployStore: vi.fn(() => deployStore),
+		getDeployStore: vi.fn(() => store),
 	}
 })
 
-vi.mock("$env/dynamic/private", () => ({ env: privateEnv }))
+vi.mock("$env/dynamic/private", () => ({ env }))
 vi.mock("@netlify/blobs", () => ({
-	getStore: netlifyBlobs.getStore,
-	getDeployStore: netlifyBlobs.getDeployStore,
+	getStore: mock.getStore,
+	getDeployStore: mock.getDeployStore,
 }))
 
 import {
 	approveBio,
-	deletePendingBio,
 	getApprovedBio,
+	getApprovalForRevision,
 	getPendingBio,
 	listApprovedBios,
 	listPendingBios,
+	rejectBio,
 	savePendingBio,
 	approvedBioSchema,
 	pendingBioSchema,
 	type PendingBio,
 } from "./blobs"
 
-const bio: PendingBio = {
+const a: PendingBio = {
 	position: 7,
-	firstName: "Ada",
-	lastName: "Lovelace",
-	location: "London",
-	email: "ada@example.com",
-	bio: "Mathematician",
-	originalImageUrl: "https://example.com/ada.jpg",
+	firstName: "A",
+	lastName: "One",
+	location: "Here",
+	email: "a@test",
+	bio: "A",
+	originalImageUrl: "a.jpg",
 	imageYear: 2027,
-	submittedAt: "2026-09-04T00:00:00.000Z",
+	submittedAt: "2026-01-01",
 }
-
+const b: PendingBio = {
+	...a,
+	firstName: "B",
+	email: "b@test",
+	originalImageUrl: "b.jpg",
+	submittedAt: "2026-01-02",
+}
 const reviewed = {
-	firstName: bio.firstName,
-	lastName: bio.lastName,
-	location: bio.location,
-	email: bio.email,
-	bio: bio.bio,
+	firstName: "Reviewed",
+	lastName: "One",
+	location: "Here",
+	email: "a@test",
+	bio: "reviewed",
 }
 
-async function exerciseEveryOperation(
-	store: typeof netlifyBlobs.persistentStore,
-) {
-	store.get.mockImplementation(async (key: string) =>
-		key.includes("/pending/") ? bio : { ...bio, approvedBy: "admin" },
-	)
-	store.list.mockImplementation(async ({ prefix }: { prefix: string }) => ({
-		blobs: [{ key: `${prefix}7` }],
-	}))
-
-	await savePendingBio(2027, bio)
-	await getPendingBio(2027, 7)
-	await deletePendingBio(2027, 7)
-	await listPendingBios(2027)
-	await approveBio(
-		2027,
-		7,
-		"admin",
-		"https://example.com/optimized.jpg",
-		reviewed,
-		["staff"],
-	)
-	await getApprovedBio(2027, 7)
-	await listApprovedBios(2027)
-
-	expect(store.setJSON).toHaveBeenCalledWith("2027/pending/7", bio)
-	expect(store.setJSON).toHaveBeenCalledWith(
-		"2027/approved/7",
-		expect.objectContaining({
-			...bio,
-			approvedBy: "admin",
-			optimizedImageUrl: "https://example.com/optimized.jpg",
-			groups: ["staff"],
-		}),
-	)
-	expect(store.get).toHaveBeenCalledWith("2027/pending/7", { type: "json" })
-	expect(store.get).toHaveBeenCalledWith("2027/approved/7", { type: "json" })
-	expect(store.delete).toHaveBeenCalledWith("2027/pending/7")
-	expect(store.list).toHaveBeenCalledWith({ prefix: "2027/pending/" })
-	expect(store.list).toHaveBeenCalledWith({ prefix: "2027/approved/" })
-}
-
-function expectStoreUnused(store: typeof netlifyBlobs.persistentStore) {
-	expect(store.setJSON).not.toHaveBeenCalled()
-	expect(store.get).not.toHaveBeenCalled()
-	expect(store.delete).not.toHaveBeenCalled()
-	expect(store.list).not.toHaveBeenCalled()
-}
-
-describe("pending bios Blob store isolation", () => {
+describe("canonical bio transitions", () => {
 	beforeEach(() => {
+		mock.values.clear()
+		mock.persistentValues.clear()
 		vi.clearAllMocks()
-		privateEnv.PLAYWRIGHT_TEST = "false"
-	})
-
-	it("uses the persistent store for every operation in production", async () => {
-		privateEnv.CONTEXT = "production"
-
-		await exerciseEveryOperation(netlifyBlobs.persistentStore)
-
-		expect(netlifyBlobs.getStore).toHaveBeenCalledWith("pending-bios")
-		expect(netlifyBlobs.getDeployStore).not.toHaveBeenCalled()
-		expectStoreUnused(netlifyBlobs.deployStore)
 	})
 
 	it.each([
-		["local development", undefined, "false"],
-		["tests", "test", "false"],
-		["deploy previews", "deploy-preview", "false"],
-		["branch deploys", "branch-deploy", "false"],
-		["Playwright", "production", "true"],
-	])(
-		"uses the deploy store for every operation in %s",
-		async (_name, context, playwrightTest) => {
-			privateEnv.CONTEXT = context
-			privateEnv.PLAYWRIGHT_TEST = playwrightTest
-
-			await exerciseEveryOperation(netlifyBlobs.deployStore)
-
-			expect(netlifyBlobs.getDeployStore).toHaveBeenCalledWith("pending-bios")
-			expect(netlifyBlobs.getStore).not.toHaveBeenCalled()
-			expectStoreUnused(netlifyBlobs.persistentStore)
+		["production", "production", "false", "persistentStore"],
+		["local", undefined, "false", "store"],
+		["test context", "test", "false", "store"],
+		["deploy preview", "deploy-preview", "false", "store"],
+		["branch deploy", "branch-deploy", "false", "store"],
+		["Playwright production", "production", "true", "store"],
+	] as const)(
+		"isolates %s operations",
+		async (_mode, context, playwright, expected) => {
+			env.CONTEXT = context
+			env.PLAYWRIGHT_TEST = playwright
+			await savePendingBio(2027, a)
+			const selected = mock[expected]
+			const unselected =
+				expected === "store" ? mock.persistentStore : mock.store
+			expect(selected.setJSON).toHaveBeenCalled()
+			expect(unselected.getWithMetadata).not.toHaveBeenCalled()
+			expect(unselected.get).not.toHaveBeenCalled()
+			expect(unselected.list).not.toHaveBeenCalled()
+			expect(unselected.setJSON).not.toHaveBeenCalled()
 		},
 	)
-})
 
-describe("pending and approved bio compatibility", () => {
-	it("rejects admin metadata from pending records", () => {
+	it("conflicts instead of mixing or deleting a concurrent replacement", async () => {
+		await savePendingBio(2027, a)
+		const reviewedA = await getPendingBio(2027, 7)
+		await savePendingBio(2027, b)
 		expect(
-			pendingBioSchema.safeParse({ ...bio, groups: ["cast"] }).success,
-		).toBe(false)
+			await approveBio(
+				2027,
+				reviewedA!,
+				"admin",
+				"optimized-a.jpg",
+				reviewed,
+				[],
+			),
+		).toBeNull()
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+		expect(await getApprovedBio(2027, 7)).toBeNull()
 	})
 
-	it("reads both legacy and group-aware approved records", () => {
-		expect(approvedBioSchema.parse(bio).groups).toBeUndefined()
-		expect(approvedBioSchema.parse({ ...bio, groups: [] }).groups).toEqual([])
+	it("reject conflicts when B replaces A", async () => {
+		await savePendingBio(2027, a)
+		const reviewedA = await getPendingBio(2027, 7)
+		await savePendingBio(2027, b)
+		expect(await rejectBio(2027, 7, reviewedA!.revision)).toBeNull()
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
 	})
 
-	it("reads legacy pending records without exposing approval metadata", async () => {
-		privateEnv.CONTEXT = "deploy-preview"
-		netlifyBlobs.deployStore.get.mockResolvedValue({
-			...bio,
-			optimizedImageUrl: "legacy-optimized.jpg",
-			approvedAt: "2026-09-05T00:00:00.000Z",
-			approvedBy: "legacy-admin",
+	it("keeps an existing approval visible while a newer submission waits", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		expect(
+			await approveBio(
+				2027,
+				pending!,
+				"admin",
+				"optimized-a.jpg",
+				reviewed,
+				[],
+			),
+		).not.toBeNull()
+		await savePendingBio(2027, b)
+		expect(await getApprovedBio(2027, 7)).toMatchObject({
+			firstName: "Reviewed",
+			originalImageUrl: "a.jpg",
+		})
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+	})
+
+	it("retries a conflicted save against the concurrent canonical state", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		await approveBio(2027, pending!, "admin", "optimized-a.jpg", reviewed, [])
+		const approvedState = mock.values.get("2027/state/7")!.data as object
+		mock.store.setJSON.mockImplementationOnce(async () => {
+			mock.values.set("2027/state/7", {
+				data: { ...approvedState, rejectedRevision: "concurrent-revision" },
+				etag: "concurrent-etag",
+			})
+			return { modified: false, etag: "concurrent-etag" }
 		})
 
-		await expect(getPendingBio(2027, 7)).resolves.toEqual(bio)
+		await savePendingBio(2027, b)
+
+		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+		expect(await getApprovedBio(2027, 7)).toMatchObject({
+			firstName: "Reviewed",
+			originalImageUrl: "a.jpg",
+		})
+		expect(
+			(mock.values.get("2027/state/7")!.data as Record<string, unknown>)
+				.rejectedRevision,
+		).toBe("concurrent-revision")
 	})
 
-	it("persists reviewed content while retaining pending record identity", async () => {
-		vi.clearAllMocks()
-		privateEnv.CONTEXT = "deploy-preview"
-		netlifyBlobs.deployStore.get.mockResolvedValue(bio)
-		const revised = {
-			...reviewed,
-			firstName: "Augusta",
-			bio: "Reviewed biography",
-		}
+	it("a failed conditional write leaves the canonical record coherent and retryable", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		mock.store.setJSON.mockResolvedValueOnce({ modified: false, etag: "v1" })
+		expect(
+			await approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, []),
+		).toBeNull()
+		expect(await getPendingBio(2027, 7)).toMatchObject(a)
+		expect(
+			await approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, []),
+		).not.toBeNull()
+	})
 
-		await approveBio(
-			2027,
-			7,
-			"admin-position-3",
-			"optimized/2027/ada.jpg",
-			revised,
-			[],
+	it("handles failed, thrown, and duplicate conditional transitions", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		mock.store.setJSON.mockRejectedValueOnce(new Error("write failed"))
+		await expect(
+			approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, []),
+		).rejects.toThrow("write failed")
+		mock.store.setJSON.mockResolvedValueOnce({ modified: false, etag: "v1" })
+		expect(await rejectBio(2027, 7, pending!.revision)).toBeNull()
+		mock.store.setJSON.mockRejectedValueOnce(new Error("write failed"))
+		await expect(rejectBio(2027, 7, pending!.revision)).rejects.toThrow(
+			"write failed",
 		)
+	})
 
-		expect(netlifyBlobs.deployStore.setJSON).toHaveBeenCalledWith(
-			"2027/approved/7",
-			expect.objectContaining({
-				...revised,
-				position: bio.position,
-				originalImageUrl: bio.originalImageUrl,
-				imageYear: bio.imageYear,
-				submittedAt: bio.submittedAt,
-				approvedBy: "admin-position-3",
-				groups: [],
+	it("reports an applied approval retry but not after supersession", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		expect(
+			(await approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, []))
+				?.status,
+		).toBe("applied")
+		expect(
+			(await approveBio(2027, pending!, "admin", "ignored.jpg", reviewed, []))
+				?.status,
+		).toBe("already-applied")
+		expect(
+			await getApprovalForRevision(2027, 7, pending!.revision),
+		).not.toBeNull()
+		await savePendingBio(2027, b)
+		expect(await getApprovalForRevision(2027, 7, pending!.revision)).toBeNull()
+	})
+
+	it("does not apply the same rejection twice", async () => {
+		await savePendingBio(2027, a)
+		const pending = await getPendingBio(2027, 7)
+		expect((await rejectBio(2027, 7, pending!.revision))?.status).toBe(
+			"applied",
+		)
+		expect(await rejectBio(2027, 7, pending!.revision)).toBeNull()
+	})
+
+	it("discovers distinct canonical and legacy positions and skips invalid suffixes", async () => {
+		mock.values.set("2027/state/7", { data: { pending: a }, etag: "state-7" })
+		const legacyPending = { ...b, position: 8, firstName: "Legacy pending" }
+		const legacyApproved = {
+			...a,
+			position: 9,
+			firstName: "Legacy approved",
+			approvedBy: "old",
+		}
+		mock.store.list.mockImplementation(
+			async (options?: { prefix?: string }) => ({
+				blobs: options?.prefix?.endsWith("state/")
+					? [{ key: "2027/state/7" }, { key: "2027/state/0" }]
+					: options?.prefix?.endsWith("pending/")
+						? [
+								{ key: "2027/pending/8" },
+								{ key: "2027/pending/not-a-position" },
+								{ key: "2027/pending/9007199254740992" },
+							]
+						: [{ key: "2027/approved/9" }, { key: "2027/approved/-2" }],
 			}),
 		)
+		mock.store.get.mockImplementation(async (key: string) => {
+			if (key === "2027/pending/8") return legacyPending
+			if (key === "2027/approved/9") return legacyApproved
+			return null
+		})
+		expect(
+			(await listPendingBios(2027)).map(({ position }) => position),
+		).toEqual([7, 8])
+		expect(
+			(await listApprovedBios(2027)).map(({ position }) => position),
+		).toEqual([9])
+		expect(mock.store.getWithMetadata).not.toHaveBeenCalledWith(
+			expect.stringMatching(/(?:NaN|9007199254740992|state\/0|state\/-2)$/),
+			expect.anything(),
+		)
+	})
+
+	it("strictly validates submitter and canonical state metadata", async () => {
+		expect(pendingBioSchema.safeParse({ ...a, groups: ["cast"] }).success).toBe(
+			false,
+		)
+		expect(approvedBioSchema.parse(a).groups).toBeUndefined()
+		expect(approvedBioSchema.parse({ ...a, groups: [] }).groups).toEqual([])
+		mock.values.set("2027/state/7", {
+			data: { pending: a, unexpectedAdminMetadata: true },
+			etag: "bad",
+		})
+		await expect(getPendingBio(2027, 7)).rejects.toThrow()
+	})
+
+	it("migrates legacy pending and approved together without deleting either", async () => {
+		mock.store.get.mockImplementation(async (key: string) =>
+			key.includes("pending")
+				? a
+				: key.includes("approved")
+					? { ...a, approvedBy: "old" }
+					: null,
+		)
+		const pending = await getPendingBio(2027, 7)
+		expect(pending).toMatchObject(a)
+		expect(pending?.revision).toBeTruthy()
+		expect(await getApprovedBio(2027, 7)).toMatchObject({ approvedBy: "old" })
+	})
+
+	it("lazily migrates a legacy pending-only record and strips old approval metadata", async () => {
+		mock.store.get.mockImplementation(async (key: string) =>
+			key === "2027/pending/7"
+				? {
+						...a,
+						optimizedImageUrl: "old.jpg",
+						approvedAt: "old",
+						approvedBy: "old",
+					}
+				: null,
+		)
+		const pending = await getPendingBio(2027, 7)
+		expect(pending).toMatchObject(a)
+		expect(pending).not.toHaveProperty("approvedBy")
+		expect(pending).not.toHaveProperty("approvedAt")
+		expect(pending).not.toHaveProperty("optimizedImageUrl")
+		expect(await getApprovedBio(2027, 7)).toBeNull()
+	})
+
+	it("lazily migrates a legacy approved-only record", async () => {
+		const legacyApproved = { ...a, approvedBy: "old" }
+		mock.store.get.mockImplementation(async (key: string) =>
+			key === "2027/approved/7" ? legacyApproved : null,
+		)
+		expect(await getPendingBio(2027, 7)).toBeNull()
+		expect(await getApprovedBio(2027, 7)).toMatchObject(legacyApproved)
 	})
 })

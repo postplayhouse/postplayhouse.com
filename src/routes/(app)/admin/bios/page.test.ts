@@ -4,6 +4,7 @@ import Page from "./+page.svelte"
 
 const bio = {
 	position: 12,
+	revision: "opaque-etag-revision",
 	firstName: "Ada",
 	lastName: "Lovelace",
 	location: "London",
@@ -188,6 +189,7 @@ describe("admin bio approvals page", () => {
 		expect(approveCall[0]).toBe("/api/admin/bios/approve")
 		expect(JSON.parse(approveCall[1]?.body as string)).toEqual({
 			position: 12,
+			revision: "opaque-etag-revision",
 			reviewed: {
 				firstName: "Augusta",
 				lastName: "King",
@@ -211,7 +213,7 @@ describe("admin bio approvals page", () => {
 		)
 	})
 
-	it("confirms rejection, sends the optional reason, and removes a deleted record on a Basecamp failure", async () => {
+	it("confirms rejection, sends the optional reason, and removes a transitioned record on a Basecamp failure", async () => {
 		vi.mocked(fetch)
 			.mockResolvedValueOnce(json({ bios: [bio] }))
 			.mockResolvedValueOnce(new Response(new Blob(["image"])))
@@ -247,7 +249,11 @@ describe("admin bio approvals page", () => {
 			expect(view.getByText("There are no pending bios.")).toBeInTheDocument(),
 		)
 		expect(vi.mocked(fetch).mock.calls[2][1]?.body).toBe(
-			JSON.stringify({ position: 12, reason: "Please revise." }),
+			JSON.stringify({
+				position: 12,
+				revision: "opaque-etag-revision",
+				reason: "Please revise.",
+			}),
 		)
 	})
 })

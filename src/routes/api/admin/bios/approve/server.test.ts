@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
 	individualPassphraseDetails: vi.fn(),
 	isAdmin: vi.fn(),
 	getPendingBio: vi.fn(),
+	getApprovalForRevision: vi.fn(),
 	approveBio: vi.fn(),
 	checkedInGroups: vi.fn(),
 	downloadFromB2: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("../../../bio-submission/passphraseHelpers.js", () => ({
 }))
 vi.mock("$lib/server/blobs", () => ({
 	getPendingBio: mocks.getPendingBio,
+	getApprovalForRevision: mocks.getApprovalForRevision,
 	approveBio: mocks.approveBio,
 }))
 vi.mock("$lib/server/bioMetadata", () => ({
@@ -37,6 +39,7 @@ import { POST } from "./+server"
 
 const pending = {
 	position: 12,
+	revision: "etag-1",
 	firstName: "Original",
 	lastName: "Name",
 	location: "Old place",
@@ -72,7 +75,7 @@ function request(body: unknown, authorization = "admin") {
 
 async function post(metadata: unknown = {}) {
 	return POST({
-		request: request({ position: 12, reviewed, metadata }),
+		request: request({ position: 12, revision: "etag-1", reviewed, metadata }),
 	} as Parameters<typeof POST>[0])
 }
 
@@ -84,11 +87,15 @@ beforeEach(() => {
 	})
 	mocks.isAdmin.mockReturnValue(true)
 	mocks.getPendingBio.mockResolvedValue(pending)
+	mocks.getApprovalForRevision.mockResolvedValue(null)
 	mocks.checkedInGroups.mockReturnValue(["staff"])
 	mocks.downloadFromB2.mockResolvedValue(Buffer.from("original"))
 	mocks.processHeadshotImage.mockResolvedValue(Buffer.from("optimized"))
 	mocks.getOptimizedImagePath.mockReturnValue("optimized/2027/original.jpg")
-	mocks.approveBio.mockResolvedValue({ ...pending, ...reviewed })
+	mocks.approveBio.mockResolvedValue({
+		status: "applied",
+		bio: { ...pending, ...reviewed },
+	})
 })
 
 describe("POST /api/admin/bios/approve", () => {
@@ -141,11 +148,12 @@ describe("POST /api/admin/bios/approve", () => {
 	])("%s", async (_label, metadata, expectedGroups) => {
 		const response = await post(metadata)
 		expect(response.status).toBe(200)
+		const uniquePath = "optimized/2027/original-8323ea433ff6e0e4cfd0.jpg"
 		expect(mocks.approveBio).toHaveBeenCalledWith(
 			season,
-			12,
+			pending,
 			"admin-position-3",
-			"optimized/2027/original.jpg",
+			uniquePath,
 			reviewed,
 			expectedGroups,
 		)
@@ -154,5 +162,53 @@ describe("POST /api/admin/bios/approve", () => {
 			pending.firstName,
 			pending.lastName,
 		)
+	})
+
+	it("rejects a stale body before image work", async () => {
+		await expect(
+			POST({
+				request: request({
+					position: 12,
+					revision: "stale",
+					reviewed,
+					metadata: {},
+				}),
+			} as Parameters<typeof POST>[0]),
+		).rejects.toMatchObject({ status: 409 })
+		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
+		expect(mocks.processHeadshotImage).not.toHaveBeenCalled()
+		expect(mocks.uploadBufferToB2).not.toHaveBeenCalled()
+	})
+
+	it("uses the once-fetched revision and reports a replacement during processing", async () => {
+		mocks.approveBio.mockResolvedValue(null)
+		const response = await post()
+		expect(response.status).toBe(409)
+		expect(mocks.getPendingBio).toHaveBeenCalledOnce()
+		expect(mocks.uploadBufferToB2).toHaveBeenCalledWith(
+			Buffer.from("optimized"),
+			"optimized/2027/original-8323ea433ff6e0e4cfd0.jpg",
+			"image/jpeg",
+		)
+		expect(mocks.approveBio).toHaveBeenCalledWith(
+			season,
+			pending,
+			"admin-position-3",
+			"optimized/2027/original-8323ea433ff6e0e4cfd0.jpg",
+			reviewed,
+			["staff"],
+		)
+	})
+
+	it("returns an already-applied approval without reprocessing", async () => {
+		mocks.getPendingBio.mockResolvedValue(null)
+		mocks.getApprovalForRevision.mockResolvedValue({
+			...pending,
+			optimizedImageUrl: "optimized/immutable.jpg",
+		})
+		const response = await post()
+		expect(response.status).toBe(200)
+		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
+		expect(mocks.uploadBufferToB2).not.toHaveBeenCalled()
 	})
 })
