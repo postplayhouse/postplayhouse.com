@@ -1,5 +1,5 @@
 import { env } from "$env/dynamic/private"
-import { isProduction } from "$lib/server/env"
+import { isProduction, isTest } from "$lib/server/env"
 
 // B2 authorize account response type
 interface AuthorizeAccountSuccessResponse {
@@ -22,21 +22,30 @@ interface AuthorizeAccountSuccessResponse {
  * Uses test bucket for dev/test, production bucket for production.
  */
 function getB2Config() {
-	const useTestBucket = !isProduction()
-	const config = {
+	const useProductionBucket = isProduction() && !isTest()
+	return {
 		keyId: env["B2_APPLICATION_KEY_ID"] ?? "",
 		key: env["B2_APPLICATION_KEY"] ?? "",
-		bucketId: useTestBucket
-			? (env["B2_TEST_BUCKET_ID"] ?? "")
-			: (env["B2_BUCKET_ID"] ?? ""),
-		bucketName: useTestBucket
-			? (env["B2_TEST_BUCKET_NAME"] ?? "")
-			: (env["B2_BUCKET_NAME"] ?? ""),
+		bucketId: useProductionBucket
+			? (env["B2_BUCKET_ID"] ?? "")
+			: (env["B2_TEST_BUCKET_ID"] ?? ""),
+		bucketName: useProductionBucket
+			? (env["B2_BUCKET_NAME"] ?? "")
+			: (env["B2_TEST_BUCKET_NAME"] ?? ""),
 	}
-	console.log(
-		`[B2] Using ${useTestBucket ? "test" : "production"} bucket: ${config.bucketName} (${config.bucketId})`,
+}
+
+type B2Config = ReturnType<typeof getB2Config>
+
+function validateB2Config(
+	config: B2Config,
+	required: ("bucketId" | "bucketName")[],
+): void {
+	const missing = ["keyId", "key", ...required].filter(
+		(field) => !config[field as keyof B2Config],
 	)
-	return config
+	if (missing.length > 0)
+		throw new Error(`B2 configuration is missing: ${missing.join(", ")}`)
 }
 
 function base64Encode(str: string): string {
@@ -47,8 +56,9 @@ function base64Encode(str: string): string {
  * Authorize with B2 and get API URL + auth token.
  * Token is valid for 24 hours.
  */
-async function authorizeB2(): Promise<AuthorizeAccountSuccessResponse> {
-	const config = getB2Config()
+async function authorizeB2(
+	config: B2Config,
+): Promise<AuthorizeAccountSuccessResponse> {
 	const auth = "Basic " + base64Encode(`${config.keyId}:${config.key}`)
 
 	const resp = await fetch(
@@ -60,8 +70,7 @@ async function authorizeB2(): Promise<AuthorizeAccountSuccessResponse> {
 	)
 
 	if (!resp.ok) {
-		const errorText = await resp.text()
-		throw new Error(`Could not authorize B2 account: ${errorText}`)
+		throw new Error(`Could not authorize B2 account: ${resp.status}`)
 	}
 
 	return resp.json()
@@ -75,7 +84,15 @@ export async function getB2UploadCreds(): Promise<{
 	authorizationToken: string
 }> {
 	const config = getB2Config()
-	const authData = await authorizeB2()
+	validateB2Config(config, ["bucketId"])
+	return getB2UploadCredsForConfig(config)
+}
+
+async function getB2UploadCredsForConfig(config: B2Config): Promise<{
+	uploadUrl: string
+	authorizationToken: string
+}> {
+	const authData = await authorizeB2(config)
 
 	const resp = await fetch(authData.apiUrl + "/b2api/v2/b2_get_upload_url", {
 		method: "POST",
@@ -84,8 +101,7 @@ export async function getB2UploadCreds(): Promise<{
 	})
 
 	if (!resp.ok) {
-		const errorText = await resp.text()
-		throw new Error(`Could not get B2 upload URL: ${errorText}`)
+		throw new Error(`Could not get B2 upload URL: ${resp.status}`)
 	}
 
 	const { uploadUrl, authorizationToken } = (await resp.json()) as {
@@ -106,7 +122,10 @@ export async function uploadFileToB2(
 	file: File,
 	fileName: string,
 ): Promise<string> {
-	const { uploadUrl, authorizationToken } = await getB2UploadCreds()
+	const config = getB2Config()
+	validateB2Config(config, ["bucketId"])
+	const { uploadUrl, authorizationToken } =
+		await getB2UploadCredsForConfig(config)
 
 	// Convert File to ArrayBuffer for Node.js fetch compatibility
 	const arrayBuffer = await file.arrayBuffer()
@@ -124,13 +143,10 @@ export async function uploadFileToB2(
 	})
 
 	if (!resp.ok) {
-		const errorText = await resp.text()
-		console.error(`[B2] Upload failed: ${resp.status} - ${errorText}`)
-		throw new Error(`Could not upload file to B2: ${errorText}`)
+		throw new Error(`Could not upload file to B2: ${resp.status}`)
 	}
 
 	const result = (await resp.json()) as { fileName: string }
-	console.log(`[B2] Upload successful: ${result.fileName}`)
 	return result.fileName
 }
 
@@ -146,7 +162,10 @@ export async function uploadBufferToB2(
 	fileName: string,
 	contentType: string,
 ): Promise<string> {
-	const { uploadUrl, authorizationToken } = await getB2UploadCreds()
+	const config = getB2Config()
+	validateB2Config(config, ["bucketId"])
+	const { uploadUrl, authorizationToken } =
+		await getB2UploadCredsForConfig(config)
 
 	// Convert Buffer to Uint8Array for fetch compatibility
 	const uint8Array = new Uint8Array(buffer)
@@ -164,8 +183,7 @@ export async function uploadBufferToB2(
 	})
 
 	if (!resp.ok) {
-		const errorText = await resp.text()
-		throw new Error(`Could not upload buffer to B2: ${errorText}`)
+		throw new Error(`Could not upload buffer to B2: ${resp.status}`)
 	}
 
 	const result = (await resp.json()) as { fileName: string }
@@ -179,7 +197,8 @@ export async function uploadBufferToB2(
  */
 export async function downloadFromB2(filePath: string): Promise<Buffer> {
 	const config = getB2Config()
-	const authData = await authorizeB2()
+	validateB2Config(config, ["bucketName"])
+	const authData = await authorizeB2(config)
 
 	// B2 download URL format: {downloadUrl}/file/{bucketName}/{fileName}
 	const downloadUrl = `${authData.downloadUrl}/file/${config.bucketName}/${filePath}`
@@ -198,7 +217,8 @@ export async function downloadFromB2(filePath: string): Promise<Buffer> {
 /** Deletes every version of one exact B2 key. Callers must validate ownership. */
 export async function deleteFileFromB2(fileName: string): Promise<void> {
 	const config = getB2Config()
-	const auth = await authorizeB2()
+	validateB2Config(config, ["bucketId"])
+	const auth = await authorizeB2(config)
 	let startFileName: string | undefined = fileName
 	let startFileId: string | undefined
 	const seenCursors = new Set<string>()
@@ -273,6 +293,8 @@ export async function deleteFileFromB2(fileName: string): Promise<void> {
  */
 export function getB2PublicUrl(filePath: string): string {
 	const config = getB2Config()
+	if (!config.bucketName)
+		throw new Error("B2 configuration is missing: bucketName")
 	// Standard B2 public URL format
 	return `https://f002.backblazeb2.com/file/${config.bucketName}/${filePath}`
 }
