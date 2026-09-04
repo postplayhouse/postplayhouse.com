@@ -55,6 +55,7 @@ vi.mock("@netlify/blobs", () => ({
 import {
 	approveBio,
 	getApprovedBio,
+	getApprovedBiosAtPositions,
 	getApprovalForRevision,
 	getPendingBio,
 	finalizeRejection,
@@ -141,6 +142,37 @@ describe("canonical bio transitions", () => {
 		).toBeNull()
 		expect(await getPendingBio(2027, 7)).toMatchObject(b)
 		expect(await getApprovedBio(2027, 7)).toBeNull()
+	})
+
+	it("strongly point-reads approvals in authoritative order, filtering empty positions", async () => {
+		mock.values.set("2027/state/8", {
+			data: { approved: { ...a, position: 8, firstName: "Eight" } },
+			etag: "eight",
+		})
+		mock.values.set("2027/state/3", {
+			data: { approved: { ...a, position: 3, firstName: "Three" } },
+			etag: "three",
+		})
+
+		const result = await getApprovedBiosAtPositions(2027, [8, 5, 3])
+
+		expect(result.map(({ position }) => position)).toEqual([8, 3])
+		expect(mock.store.getWithMetadata.mock.calls).toEqual(
+			[8, 5, 3].map((position) => [
+				`2027/state/${position}`,
+				{ type: "json", consistency: "strong" },
+			]),
+		)
+	})
+
+	it("propagates any approval point-read failure", async () => {
+		mock.store.getWithMetadata.mockImplementation(async (key: string) => {
+			if (key === "2027/state/5") throw new Error("point read failed")
+			return mock.values.get(key) ?? null
+		})
+		await expect(getApprovedBiosAtPositions(2027, [8, 5, 3])).rejects.toThrow(
+			"point read failed",
+		)
 	})
 
 	it("reject conflicts when B replaces A", async () => {

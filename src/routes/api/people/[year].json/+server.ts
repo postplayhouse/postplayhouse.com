@@ -1,7 +1,7 @@
 import { error, json } from "@sveltejs/kit"
 import * as site from "$data/site"
 import data from "$data/_yaml"
-import { listApprovedBios, type ApprovedBio } from "$lib/server/blobs"
+import { getApprovedBiosAtPositions, type ApprovedBio } from "$lib/server/blobs"
 import {
 	getPeopleYamlSource,
 	markerPositionLayout,
@@ -11,7 +11,7 @@ import type { RequestHandler } from "@sveltejs/kit"
 const optimizedImagePath =
 	/^optimized\/(\d{4})\/([A-Za-z0-9][A-Za-z0-9._-]*\.jpg)$/i
 
-export function approvedHeadshotUrl(
+export function _approvedHeadshotUrl(
 	optimizedImageUrl: string | undefined,
 	year: number,
 ): string | undefined {
@@ -42,16 +42,33 @@ export const GET: RequestHandler = async (req) => {
 		return error(404, `No data found for year ${year}`)
 	}
 
-	// Merge approved bios from Blobs
-	let mergedPeople = [...people]
+	const source = getPeopleYamlSource(year)
+	if (!source) return failure(500, `No checked-in people YAML for ${year}`)
+	let layout
 	try {
-		const approvedBios = await listApprovedBios(yearNum)
-		const source = getPeopleYamlSource(year)
-		if (!source) throw new Error(`No checked-in people YAML for ${year}`)
+		layout = markerPositionLayout(source, people)
+	} catch (e) {
+		console.error("Invalid people bio marker layout:", e)
+		return failure(500, "People data is structurally invalid")
+	}
+
+	let approvedBios: ApprovedBio[]
+	try {
+		approvedBios = await getApprovedBiosAtPositions(
+			yearNum,
+			layout.map(({ position }) => position),
+		)
+	} catch (e) {
+		console.error("Failed to read approved bios:", e)
+		return failure(503, "Approved bios are temporarily unavailable")
+	}
+
+	let mergedPeople
+	try {
 		mergedPeople = _mergeBiosWithYaml(people, approvedBios, source, yearNum)
 	} catch (e) {
-		// If Blobs fails, fall back to YAML data only
-		console.error("Failed to fetch approved bios:", e)
+		console.error("Failed to validate approved bio overlay:", e)
+		return failure(500, "People data is structurally invalid")
 	}
 
 	const response = json({ site, people: mergedPeople })
@@ -63,8 +80,22 @@ export const GET: RequestHandler = async (req) => {
 		"public, max-age=86400, stale-while-revalidate=3600",
 	)
 	response.headers.set("Cache-Tag", `people-${year},bios`)
+	response.headers.set("X-People-API-Health", "approved-storage-v1")
 
 	return response
+}
+
+function failure(status: 500 | 503, message: string): Response {
+	return json(
+		{ message },
+		{
+			status,
+			headers: {
+				"Cache-Control": "private, no-store",
+				"Netlify-CDN-Cache-Control": "no-store",
+			},
+		},
+	)
 }
 
 /**
@@ -104,7 +135,10 @@ export function _mergeBiosWithYaml(
 			if (person) merged.push(person)
 			continue
 		}
-		const imageFile = approvedHeadshotUrl(approvedBio.optimizedImageUrl, season)
+		const imageFile = _approvedHeadshotUrl(
+			approvedBio.optimizedImageUrl,
+			season,
+		)
 		merged.push({
 			...person,
 			...(approvedBio.groups !== undefined

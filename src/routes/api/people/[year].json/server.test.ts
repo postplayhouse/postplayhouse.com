@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApprovedBio } from "$lib/server/blobs"
-import { _mergeBiosWithYaml } from "./+server"
+const storage = vi.hoisted(() => ({ getApprovedBiosAtPositions: vi.fn() }))
+vi.mock("$lib/server/blobs", () => ({
+	getApprovedBiosAtPositions: storage.getApprovedBiosAtPositions,
+}))
+import { GET, _mergeBiosWithYaml } from "./+server"
 import { toPerson } from "$models/Person"
 import yaml from "js-yaml"
 
@@ -36,6 +40,84 @@ const approved: ApprovedBio = {
 	imageYear: 2027,
 	submittedAt: "2026-09-04T00:00:00.000Z",
 }
+
+describe("current people API", () => {
+	beforeEach(() => {
+		vi.clearAllMocks()
+		vi.spyOn(console, "error").mockImplementation(() => undefined)
+	})
+
+	it("strongly checks every marker and caches confirmed YAML-only data", async () => {
+		storage.getApprovedBiosAtPositions.mockResolvedValue([])
+		const response = await GET({ params: { year: "2027" } } as Parameters<
+			typeof GET
+		>[0])
+		expect(response.status).toBe(200)
+		expect(response.headers.get("cache-tag")).toContain("bios")
+		expect(response.headers.get("x-people-api-health")).toBe(
+			"approved-storage-v1",
+		)
+		const positions = storage.getApprovedBiosAtPositions.mock.calls[0][1]
+		expect(positions.length).toBeGreaterThan(1)
+		expect(new Set(positions).size).toBe(positions.length)
+	})
+
+	it("returns a non-cacheable 503 when a point read fails", async () => {
+		storage.getApprovedBiosAtPositions.mockRejectedValue(
+			new Error("unavailable"),
+		)
+		const response = await GET({ params: { year: "2027" } } as Parameters<
+			typeof GET
+		>[0])
+		expect(response.status).toBe(503)
+		expect(response.headers.get("cache-control")).toBe("private, no-store")
+		expect(response.headers.has("cache-tag")).toBe(false)
+		expect(response.headers.get("netlify-cdn-cache-control")).toBe("no-store")
+		expect(response.headers.has("x-people-api-health")).toBe(false)
+	})
+
+	it("rejects an approval outside the authoritative markers without cache headers", async () => {
+		storage.getApprovedBiosAtPositions.mockResolvedValue([
+			{ ...approved, position: 999 },
+		])
+		const response = await GET({ params: { year: "2027" } } as Parameters<
+			typeof GET
+		>[0])
+		expect(response.status).toBe(500)
+		expect(response.headers.get("cache-control")).toBe("private, no-store")
+		expect(response.headers.get("netlify-cdn-cache-control")).toBe("no-store")
+		expect(response.headers.has("cache-tag")).toBe(false)
+		expect(response.headers.has("x-people-api-health")).toBe(false)
+	})
+
+	it("returns approved fields with the health contract and CDN cache headers", async () => {
+		storage.getApprovedBiosAtPositions.mockImplementation(
+			async (_year: number, positions: number[]) => [
+				{ ...approved, position: positions[0], firstName: "Approved Ada" },
+			],
+		)
+		const response = await GET({ params: { year: "2027" } } as Parameters<
+			typeof GET
+		>[0])
+		const body = await response.json()
+		expect(response.status).toBe(200)
+		expect(response.headers.get("x-people-api-health")).toBe(
+			"approved-storage-v1",
+		)
+		expect(response.headers.get("cache-tag")).toBe("people-2027,bios")
+		expect(response.headers.get("netlify-cdn-cache-control")).toContain(
+			"public",
+		)
+		expect(body.people).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					first_name: "Approved Ada",
+					bio: "Reviewed bio",
+				}),
+			]),
+		)
+	})
+})
 
 describe("approved bio overlay", () => {
 	it.each([

@@ -321,6 +321,17 @@ export async function getApprovedBio(
 	return (await ensureState(season, position))?.state.approved ?? null
 }
 
+/** Strongly read approvals for an authoritative, caller-supplied position set. */
+export async function getApprovedBiosAtPositions(
+	season: number,
+	positions: readonly number[],
+): Promise<ApprovedBio[]> {
+	const bios = await Promise.all(
+		positions.map((position) => getApprovedBio(season, position)),
+	)
+	return bios.filter((bio): bio is ApprovedBio => bio !== null)
+}
+
 /** Finds a completed retry without making stale revisions look successful. */
 export async function getApprovalForRevision(
 	season: number,

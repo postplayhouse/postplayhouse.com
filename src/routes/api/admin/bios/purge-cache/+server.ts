@@ -8,11 +8,8 @@ import {
 } from "../../../bio-submission/passphraseHelpers.js"
 
 const cacheTag = "bios"
-const warmUrls = [
-	`/who/${season}/`,
-	"/program-bios/",
-	`/api/people/${season}.json`,
-]
+const peopleApiUrl = `/api/people/${season}.json`
+const warmUrls = [peopleApiUrl, `/who/${season}/`, "/program-bios/"]
 
 export const POST: RequestHandler = async ({ request, url }) => {
 	let adminPosition: number
@@ -116,8 +113,25 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		)
 	}
 
-	const warming = await Promise.all(
-		warmUrls.map(async (warmUrl) => {
+	let apiResponse: Response
+	try {
+		apiResponse = await fetch(new URL(peopleApiUrl, url.origin))
+	} catch (cause) {
+		console.error(`Failed to validate ${peopleApiUrl}`, cause)
+		return healthFailure(purgeResponse.status, null)
+	}
+	const healthy =
+		apiResponse.ok &&
+		apiResponse.headers
+			.get("content-type")
+			?.toLowerCase()
+			.includes("application/json") === true &&
+		apiResponse.headers.get("x-people-api-health") === "approved-storage-v1"
+	if (!healthy) return healthFailure(purgeResponse.status, apiResponse.status)
+
+	const pageUrls = warmUrls.filter((warmUrl) => warmUrl !== peopleApiUrl)
+	const pages = await Promise.all(
+		pageUrls.map(async (warmUrl) => {
 			try {
 				const response = await fetch(new URL(warmUrl, url.origin))
 				return {
@@ -131,6 +145,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			}
 		}),
 	)
+	const warming = [
+		{ url: peopleApiUrl, success: true, status: apiResponse.status },
+		...pages,
+	]
 	const success = warming.every((result) => result.success)
 
 	return json(
@@ -145,5 +163,27 @@ export const POST: RequestHandler = async ({ request, url }) => {
 			warming,
 		},
 		{ status: success ? 200 : 502 },
+	)
+}
+
+function healthFailure(
+	purgeStatus: number,
+	apiStatus: number | null,
+): Response {
+	return json(
+		{
+			success: false,
+			simulated: false,
+			purge: { tag: cacheTag, success: true, status: purgeStatus },
+			warming: [
+				{ url: peopleApiUrl, success: false, status: apiStatus },
+				...warmUrls.slice(1).map((url) => ({
+					url,
+					success: false,
+					status: "skipped",
+				})),
+			],
+		},
+		{ status: 503 },
 	)
 }

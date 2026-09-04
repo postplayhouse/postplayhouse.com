@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
 	individualPassphraseDetails: vi.fn(),
 	isAdmin: vi.fn(),
-	listApprovedBios: vi.fn(),
+	getApprovedBiosAtPositions: vi.fn(),
 	downloadFromB2: vi.fn(),
 	getCheckedInPeopleYaml: vi.fn(),
 	serializeApprovedBios: vi.fn(),
@@ -15,7 +15,7 @@ vi.mock("../../bio-submission/passphraseHelpers", () => ({
 	isAdmin: mocks.isAdmin,
 }))
 vi.mock("$lib/server/blobs", () => ({
-	listApprovedBios: mocks.listApprovedBios,
+	getApprovedBiosAtPositions: mocks.getApprovedBiosAtPositions,
 }))
 vi.mock("$lib/server/b2", () => ({
 	downloadFromB2: mocks.downloadFromB2,
@@ -47,8 +47,10 @@ beforeEach(() => {
 		position: 3,
 	})
 	mocks.isAdmin.mockReturnValue(true)
-	mocks.getCheckedInPeopleYaml.mockReturnValue("checked-in yaml")
-	mocks.listApprovedBios.mockResolvedValue([{ position: 1 }])
+	mocks.getCheckedInPeopleYaml.mockReturnValue(
+		"# start __1__\n- first_name: Ada\n  last_name: Lovelace\n# end __1__\n",
+	)
+	mocks.getApprovedBiosAtPositions.mockResolvedValue([{ position: 1 }])
 	mocks.serializeApprovedBios.mockReturnValue({
 		yaml: "exported yaml",
 		images: [
@@ -69,7 +71,7 @@ describe("GET /api/admin/export-bios", () => {
 			status: 403,
 		})
 		expect(mocks.getCheckedInPeopleYaml).not.toHaveBeenCalled()
-		expect(mocks.listApprovedBios).not.toHaveBeenCalled()
+		expect(mocks.getApprovedBiosAtPositions).not.toHaveBeenCalled()
 		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
 
 		mocks.individualPassphraseDetails.mockReturnValue({
@@ -85,7 +87,7 @@ describe("GET /api/admin/export-bios", () => {
 		async (year) => {
 			await expect(GET(request(year))).rejects.toMatchObject({ status: 400 })
 			expect(mocks.getCheckedInPeopleYaml).not.toHaveBeenCalled()
-			expect(mocks.listApprovedBios).not.toHaveBeenCalled()
+			expect(mocks.getApprovedBiosAtPositions).not.toHaveBeenCalled()
 			expect(mocks.downloadFromB2).not.toHaveBeenCalled()
 		},
 	)
@@ -93,20 +95,34 @@ describe("GET /api/admin/export-bios", () => {
 	it("returns 404 when checked-in YAML is unavailable", async () => {
 		mocks.getCheckedInPeopleYaml.mockReturnValue(undefined)
 		await expect(GET(request())).rejects.toMatchObject({ status: 404 })
-		expect(mocks.listApprovedBios).not.toHaveBeenCalled()
+		expect(mocks.getApprovedBiosAtPositions).not.toHaveBeenCalled()
 	})
 
 	it("returns 404 when there are no approved records", async () => {
-		mocks.listApprovedBios.mockResolvedValue([])
+		mocks.getApprovedBiosAtPositions.mockResolvedValue([])
 		await expect(GET(request())).rejects.toMatchObject({ status: 404 })
 		expect(mocks.serializeApprovedBios).not.toHaveBeenCalled()
 		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
 	})
 
 	it("returns 500 for Blob failures", async () => {
-		mocks.listApprovedBios.mockRejectedValue(new Error("Blobs unavailable"))
+		mocks.getApprovedBiosAtPositions.mockRejectedValue(
+			new Error("Blobs unavailable"),
+		)
 		await expect(GET(request())).rejects.toMatchObject({ status: 500 })
+		expect(mocks.serializeApprovedBios).not.toHaveBeenCalled()
 		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
+	})
+
+	it("point-reads every authoritative marker position", async () => {
+		mocks.getCheckedInPeopleYaml.mockReturnValue(
+			"# start __4__\n- first_name: Four\n  last_name: Person\n# end __4__\n# start __2__\n# end __2__\n# start __9__\n- first_name: Nine\n  last_name: Person\n# end __9__\n",
+		)
+		await GET(request())
+		expect(mocks.getApprovedBiosAtPositions).toHaveBeenCalledWith(
+			2027,
+			[4, 2, 9],
+		)
 	})
 
 	it("returns validation failures before B2 access", async () => {
@@ -131,9 +147,9 @@ describe("GET /api/admin/export-bios", () => {
 			'attachment; filename="bios-2027.zip"',
 		)
 		expect(response.headers.get("cache-control")).toBe("private, no-store")
-		expect(mocks.listApprovedBios).toHaveBeenCalledWith(2027)
+		expect(mocks.getApprovedBiosAtPositions).toHaveBeenCalledWith(2027, [1])
 		expect(mocks.serializeApprovedBios).toHaveBeenCalledWith(
-			"checked-in yaml",
+			"# start __1__\n- first_name: Ada\n  last_name: Lovelace\n# end __1__\n",
 			[{ position: 1 }],
 			"2027",
 		)

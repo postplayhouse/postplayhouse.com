@@ -6,7 +6,9 @@ import {
 	getCheckedInPeopleYaml,
 	serializeApprovedBios,
 } from "$lib/server/biosExport"
-import { listApprovedBios } from "$lib/server/blobs"
+import { getApprovedBiosAtPositions } from "$lib/server/blobs"
+import { markerPositionLayout } from "$lib/server/bioMarkerPositions"
+import yaml from "js-yaml"
 import { error, type RequestHandler } from "@sveltejs/kit"
 import {
 	individualPassphraseDetails,
@@ -38,7 +40,13 @@ export const GET: RequestHandler = async ({ request, url }) => {
 
 	let approvedBios
 	try {
-		approvedBios = await listApprovedBios(Number(year))
+		const parsedPeople = yaml.load(source, { schema: yaml.JSON_SCHEMA })
+		if (!Array.isArray(parsedPeople))
+			throw new Error("People YAML is not an array")
+		const positions = markerPositionLayout(source, parsedPeople).map(
+			({ position }) => position,
+		)
+		approvedBios = await getApprovedBiosAtPositions(Number(year), positions)
 	} catch (cause) {
 		console.error("Failed to list approved bios for export:", cause)
 		return error(500, { message: "Failed to read approved bios" })
