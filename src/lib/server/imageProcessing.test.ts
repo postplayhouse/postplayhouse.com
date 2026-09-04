@@ -1,10 +1,127 @@
 import { describe, test, expect } from "vitest"
 import sharp from "sharp"
+import { File as NodeFile } from "node:buffer"
 import {
 	toKebabCase,
 	getOptimizedImagePath,
 	processHeadshotImage,
+	validateHeadshotUpload,
+	MAX_HEADSHOT_BYTES,
 } from "./imageProcessing"
+
+describe("validateHeadshotUpload", () => {
+	test("accepts decoded JPEG and returns canonical metadata", async () => {
+		const bytes = await sharp({
+			create: { width: 2, height: 2, channels: 3, background: "red" },
+		})
+			.jpeg()
+			.toBuffer()
+		const result = await validateHeadshotUpload(
+			new NodeFile([Uint8Array.from(bytes)], "x.any", {
+				type: "image/jpeg",
+			}) as File,
+		)
+		expect(result).toMatchObject({
+			extension: "jpg",
+			contentType: "image/jpeg",
+		})
+		expect(result.buffer).toEqual(bytes)
+	})
+
+	test.each([
+		[new NodeFile([], "empty.jpg", { type: "image/jpeg" }) as File, "empty"],
+		[
+			new NodeFile([Buffer.alloc(MAX_HEADSHOT_BYTES + 1)], "large.jpg", {
+				type: "image/jpeg",
+			}) as File,
+			"under 20MB",
+		],
+		[
+			new NodeFile(["not an image"], "bad.jpg", { type: "image/jpeg" }) as File,
+			"corrupt",
+		],
+		[
+			new NodeFile(["not an image"], "bad.png", { type: "image/png" }) as File,
+			"JPEG or HEIF",
+		],
+	])("rejects invalid image input", async (file, message) => {
+		await expect(validateHeadshotUpload(file)).rejects.toThrow(message)
+	})
+
+	test("rejects MIME/content mismatch", async () => {
+		const bytes = await sharp({
+			create: { width: 2, height: 2, channels: 3, background: "red" },
+		})
+			.jpeg()
+			.toBuffer()
+		await expect(
+			validateHeadshotUpload(
+				new NodeFile([Uint8Array.from(bytes)], "x.heic", {
+					type: "image/heic",
+				}) as File,
+			),
+		).rejects.toThrow("does not match")
+	})
+
+	test("rejects decoded PNG even when declared with an allowed MIME", async () => {
+		const bytes = await sharp({
+			create: { width: 2, height: 2, channels: 3, background: "red" },
+		})
+			.png()
+			.toBuffer()
+		await expect(
+			validateHeadshotUpload(
+				new NodeFile([Uint8Array.from(bytes)], "spoofed.jpg", {
+					type: "image/jpeg",
+				}) as File,
+			),
+		).rejects.toThrow("JPEG or HEIF")
+	})
+
+	test("rejects a deliberately truncated JPEG", async () => {
+		const bytes = await sharp({
+			create: { width: 20, height: 20, channels: 3, background: "red" },
+		})
+			.jpeg()
+			.toBuffer()
+		await expect(
+			validateHeadshotUpload(
+				new NodeFile(
+					[Uint8Array.from(bytes.subarray(0, bytes.length - 20))],
+					"cut.jpg",
+					{
+						type: "image/jpeg",
+					},
+				) as File,
+			),
+		).rejects.toThrow("corrupt")
+	})
+
+	test("allows a file exactly at the 20 MiB size boundary past the size gate", async () => {
+		await expect(
+			validateHeadshotUpload(
+				new NodeFile([Buffer.alloc(MAX_HEADSHOT_BYTES)], "boundary.jpg", {
+					type: "image/jpeg",
+				}) as File,
+			),
+		).rejects.toThrow("corrupt")
+	})
+
+	test("rejects excessive decoded dimensions", async () => {
+		const bytes = await sharp({
+			create: { width: 5001, height: 5000, channels: 3, background: "red" },
+		})
+			.jpeg()
+			.toBuffer()
+		await expect(
+			validateHeadshotUpload(
+				new NodeFile([Uint8Array.from(bytes)], "x.jpg", {
+					type: "image/jpeg",
+				}) as File,
+			),
+		).rejects.toThrow("excessive dimensions")
+	})
+})
 
 describe("toKebabCase", () => {
 	test("converts simple name", () => {

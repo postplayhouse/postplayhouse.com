@@ -1,14 +1,111 @@
-import { error, json } from "@sveltejs/kit"
+import { json } from "@sveltejs/kit"
 import { individualPassphraseDetails } from "../passphraseHelpers"
-import { savePendingBio, type PendingBio } from "$lib/server/blobs"
-import { uploadFileToB2 } from "$lib/server/b2"
+import { pendingBioSchema, savePendingBio } from "$lib/server/blobs"
+import { uploadBufferToB2 } from "$lib/server/b2"
+import { approvedHistoricalHeadshot } from "$lib/server/bio-headshots"
+import { validateHeadshotUpload } from "$lib/server/imageProcessing"
 import * as site from "$data/site"
+import { randomUUID } from "node:crypto"
 
-function toKebabCase(str: string) {
-	return str
-		.trim()
-		.toLowerCase()
-		.replace(/[^a-z]+/gi, "-")
+const allowedFields = new Set([
+	"firstName",
+	"lastName",
+	"location",
+	"email",
+	"bio",
+	"programBio",
+	"staffPositions",
+	"productionPositions",
+	"roles",
+	"imageFile",
+	"useOldHeadshot",
+	"oldImageSrcPath",
+])
+
+function bad(message: string) {
+	return json({ error: "Invalid Submission", message }, { status: 400 })
+}
+
+function stringField(fd: FormData, name: string, required = false) {
+	const values = fd.getAll(name)
+	if (
+		values.length > 1 ||
+		(values[0] !== undefined && typeof values[0] !== "string")
+	)
+		throw new Error(`${name} must be a string`)
+	const value = values[0]?.trim()
+	if (required && !value) throw new Error(`${name} is required`)
+	return value || undefined
+}
+
+function jsonField(fd: FormData, name: string) {
+	const value = stringField(fd, name)
+	if (!value) return undefined
+	try {
+		return JSON.parse(value) as unknown
+	} catch {
+		throw new Error(`${name} must be valid JSON`)
+	}
+}
+
+function parseSubmission(fd: FormData, position: number) {
+	for (const key of fd.keys())
+		if (!allowedFields.has(key))
+			throw new Error(`${key} is not an allowed field`)
+	const firstName = stringField(fd, "firstName", true)!
+	const lastName = stringField(fd, "lastName", true)!
+	const location = stringField(fd, "location", true)!
+	const email = stringField(fd, "email", true)!
+	const bio = stringField(fd, "bio", true)!
+	const useOldValue = stringField(fd, "useOldHeadshot", true)
+	if (useOldValue !== "true" && useOldValue !== "false")
+		throw new Error("useOldHeadshot must be true or false")
+	const useOldHeadshot = useOldValue === "true"
+	const oldImageSrcPath = stringField(fd, "oldImageSrcPath")
+	const imageValues = fd.getAll("imageFile")
+	if (
+		imageValues.length > 1 ||
+		(imageValues[0] !== undefined && !(imageValues[0] instanceof File))
+	)
+		throw new Error("imageFile must be a file")
+	const imageFile = imageValues[0] as File | undefined
+	if (useOldHeadshot === Boolean(imageFile))
+		throw new Error("Choose exactly one headshot source")
+	if (!useOldHeadshot && oldImageSrcPath)
+		throw new Error("An old image path requires old-headshot mode")
+
+	let originalImageUrl = "pending-upload"
+	let imageYear = site.season
+	if (useOldHeadshot) {
+		const prefix = "src/images/people/"
+		if (!oldImageSrcPath?.startsWith(prefix))
+			throw new Error("Invalid old headshot path")
+		const approved = approvedHistoricalHeadshot(
+			oldImageSrcPath.slice(prefix.length),
+		)
+		if (!approved || oldImageSrcPath !== `${prefix}${approved.id}`)
+			throw new Error("Invalid old headshot path")
+		originalImageUrl = `${prefix}${approved.id}`
+		imageYear = Number(approved.id.slice(0, 4))
+	}
+
+	// This validates every persisted property before image decoding or external access.
+	const pendingBio = pendingBioSchema.parse({
+		position,
+		firstName,
+		lastName,
+		location,
+		email,
+		bio,
+		programBio: stringField(fd, "programBio"),
+		staffPositions: jsonField(fd, "staffPositions"),
+		productionPositions: jsonField(fd, "productionPositions"),
+		roles: jsonField(fd, "roles"),
+		originalImageUrl,
+		imageYear,
+		submittedAt: new Date().toISOString(),
+	})
+	return { pendingBio, imageFile }
 }
 
 export const POST = async ({ request }) => {
@@ -25,128 +122,57 @@ export const POST = async ({ request }) => {
 	}
 
 	const fd = await request.formData()
-	if (fd.has("groups")) {
-		return error(400, { message: "Groups are admin-managed metadata" })
+	let parsed: ReturnType<typeof parseSubmission>
+	try {
+		parsed = parseSubmission(fd, position)
+	} catch (cause) {
+		return bad(cause instanceof Error ? cause.message : "Invalid submission")
 	}
 
-	const firstName = fd.get("firstName") as string
-	const lastName = fd.get("lastName") as string
-	const location = fd.get("location") as string
-	const email = fd.get("email") as string
-	const bio = fd.get("bio") as string
-	const programBio = fd.get("programBio") as string | null
-	const staffPositionsJson = fd.get("staffPositions") as string | null
-	const productionPositionsJson = fd.get("productionPositions") as string | null
-	const rolesJson = fd.get("roles") as string | null
-	const imageFile = fd.get("imageFile") as File | null
-	const useOldHeadshot = fd.get("useOldHeadshot") === "true"
-	const oldImageSrcPath = fd.get("oldImageSrcPath") as string | null
-
-	// Validate required fields
-	if (!firstName || !lastName || !location || !email || !bio) {
-		return json(
-			{
-				error: "Missing Fields",
-				message: "Please fill out all required fields.",
-			},
-			{ status: 400 },
-		)
-	}
-
-	// Either need a new image or using an old one
-	if (!imageFile && !useOldHeadshot) {
-		return json(
-			{
-				error: "Missing Image",
-				message: "Please provide a headshot image.",
-			},
-			{ status: 400 },
-		)
-	}
-
-	if (useOldHeadshot && !oldImageSrcPath) {
-		return json(
-			{
-				error: "Missing Old Image",
-				message: "Please select an old headshot to use.",
-			},
-			{ status: 400 },
-		)
-	}
-
-	const season = site.season
-	const name = `${firstName} ${lastName}`
-	const kebabName = toKebabCase(name)
-
-	let originalImageUrl: string
-
-	if (useOldHeadshot && oldImageSrcPath) {
-		// Using an old headshot - store the path as the "original" reference
-		originalImageUrl = oldImageSrcPath
-	} else if (imageFile) {
-		// Upload new image to B2 originals/ folder
-		// B2 module automatically uses test bucket in dev/test environments
-		const ext =
-			imageFile.type.split("/")[1] === "jpeg"
-				? "jpg"
-				: imageFile.type.split("/")[1]
-		const fileName = `originals/${season}/${kebabName}.${ext}`
-
+	let pendingBio = parsed.pendingBio
+	if (parsed.imageFile) {
+		let validatedImage: Awaited<ReturnType<typeof validateHeadshotUpload>>
 		try {
-			originalImageUrl = await uploadFileToB2(imageFile, fileName)
+			validatedImage = await validateHeadshotUpload(parsed.imageFile)
+		} catch (cause) {
+			return bad(cause instanceof Error ? cause.message : "Invalid image")
+		}
+		const key = `originals/${site.season}/${randomUUID()}.${validatedImage.extension}`
+		try {
+			const uploadedKey = await uploadBufferToB2(
+				validatedImage.buffer,
+				key,
+				validatedImage.contentType,
+			)
+			if (uploadedKey !== key)
+				throw new Error("B2 returned an unexpected image key")
 		} catch (err) {
 			console.error("B2 upload error:", err)
-			return error(500, {
-				message: "Failed to upload image. Please try again.",
-			})
+			return json(
+				{
+					error: "Upload Failed",
+					message: "Failed to upload image. Please try again.",
+				},
+				{ status: 500 },
+			)
 		}
-	} else {
-		return error(400, { message: "No image provided" })
-	}
-
-	// Parse JSON fields
-	const staffPositions = staffPositionsJson
-		? (JSON.parse(staffPositionsJson) as string[])
-		: undefined
-
-	const productionPositions = productionPositionsJson
-		? (JSON.parse(productionPositionsJson) as Record<string, string[]>)
-		: undefined
-
-	const roles = rolesJson
-		? (JSON.parse(rolesJson) as Record<string, string[]>)
-		: undefined
-
-	// Extract imageYear from old image path if using old headshot
-	let imageYear = season
-	if (useOldHeadshot && oldImageSrcPath) {
-		const yearMatch = oldImageSrcPath.match(/\/(\d{4})\//)
-		if (yearMatch) {
-			imageYear = parseInt(yearMatch[1], 10)
-		}
-	}
-
-	const pendingBio: PendingBio = {
-		position,
-		firstName,
-		lastName,
-		location,
-		email,
-		bio,
-		programBio: programBio || undefined,
-		staffPositions,
-		productionPositions,
-		roles,
-		originalImageUrl,
-		imageYear,
-		submittedAt: new Date().toISOString(),
+		pendingBio = pendingBioSchema.parse({
+			...pendingBio,
+			originalImageUrl: key,
+		})
 	}
 
 	try {
-		await savePendingBio(season, pendingBio)
+		await savePendingBio(site.season, pendingBio)
 	} catch (err) {
 		console.error("Blobs save error:", err)
-		return error(500, { message: "Failed to save bio. Please try again." })
+		return json(
+			{
+				error: "Save Failed",
+				message: "Failed to save bio. Please try again.",
+			},
+			{ status: 500 },
+		)
 	}
 
 	return json({
