@@ -1,4 +1,4 @@
-// Generated from src/data/seasons.ts by pnpm images:historical:generate. Do not edit.
+// Generated from src/data/seasons.js by pnpm images:historical:generate. Do not edit.
 import type { Picture } from "$helpers/enhancedImg"
 import { season } from "$data/seasons"
 

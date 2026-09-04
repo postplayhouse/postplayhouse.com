@@ -73,7 +73,7 @@ configured and continue through Vite normally.
 
 Annual rollover is one deliberate source edit:
 
-1. Change only `export const season = YYYY` in `src/data/seasons.ts`.
+1. Change only `export const season = YYYY` in `src/data/seasons.js`.
 2. Run `pnpm images:historical:stage`, review its plan and generated output,
    then publish it. Staging automatically discovers the newly historical
    directories, regenerates historical metadata maps and literal current-year

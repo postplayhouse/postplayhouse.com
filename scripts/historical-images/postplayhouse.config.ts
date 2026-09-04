@@ -66,7 +66,7 @@ export async function archivedYearDirectories(
 			const year = Number(entry.name)
 			if (year > currentSeason)
 				throw new Error(
-					`Image directory ${configured.directory}/${entry.name} is newer than configured season ${currentSeason}; update src/data/seasons.ts before generating artifacts`,
+					`Image directory ${configured.directory}/${entry.name} is newer than configured season ${currentSeason}; update src/data/seasons.js before generating artifacts`,
 				)
 			if (year === currentSeason) continue
 			sources.push({
@@ -207,7 +207,7 @@ export function generatedLiveImages(currentSeason = season): string {
 		Object.entries(historicalImageProfiles[profile].query)
 			.map(([name, value]) => `\t\t\t${name}: ${JSON.stringify(value)},`)
 			.join("\n")
-	return `// Generated from src/data/seasons.ts by pnpm images:historical:generate. Do not edit.
+	return `// Generated from src/data/seasons.js by pnpm images:historical:generate. Do not edit.
 import type { Picture } from "$helpers/enhancedImg"
 import { season } from "$data/seasons"
 
