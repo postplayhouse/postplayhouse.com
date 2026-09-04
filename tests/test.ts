@@ -305,6 +305,19 @@ test.describe("SSR people API", () => {
 })
 
 test.describe("Admin Bio Approval API", () => {
+	const validApprovalPayload = {
+		position: 99999,
+		revision: "integration-test-nonexistent-revision",
+		reviewed: {
+			firstName: "Integration",
+			lastName: "Test",
+			location: "Test Location",
+			email: "integration-test@example.com",
+			bio: "Synthetic reviewed bio for approval API tests.",
+		},
+		metadata: {},
+	}
+
 	function getNonAdminPassphrase(): string | null {
 		const passphraseList = process.env.INDIVIDUAL_PASSPHRASES_LIST
 		if (!passphraseList) return null
@@ -330,15 +343,11 @@ test.describe("Admin Bio Approval API", () => {
 		return passphrases[positions[0] - 1]
 	}
 
-	function hasB2TestBucket(): boolean {
-		return !!(process.env.B2_TEST_BUCKET_ID && process.env.B2_TEST_BUCKET_NAME)
-	}
-
 	test("POST /api/admin/bios/approve rejects request without passphrase", async ({
 		request,
 	}) => {
 		const response = await request.post("/api/admin/bios/approve", {
-			data: { position: 1 },
+			data: validApprovalPayload,
 		})
 		expect(response.status()).toBe(403)
 		const data = await response.json()
@@ -358,32 +367,37 @@ test.describe("Admin Bio Approval API", () => {
 			headers: {
 				Authorization: nonAdminPassphrase,
 			},
-			data: { position: 1 },
+			data: validApprovalPayload,
 		})
 		expect(response.status()).toBe(403)
 		const data = await response.json()
 		expect(data.message).toBe("Admin access required")
 	})
 
-	test("POST /api/admin/bios/approve rejects request without position", async ({
-		request,
-	}) => {
-		const adminPassphrase = getAdminPassphrase()
-		if (!adminPassphrase) {
-			test.skip()
-			return
-		}
+	for (const [description, data] of [
+		["missing required fields", {}],
+		["a malformed revision", { ...validApprovalPayload, revision: "" }],
+	] as const) {
+		test(`POST /api/admin/bios/approve rejects ${description}`, async ({
+			request,
+		}) => {
+			const adminPassphrase = getAdminPassphrase()
+			if (!adminPassphrase) {
+				test.skip()
+				return
+			}
 
-		const response = await request.post("/api/admin/bios/approve", {
-			headers: {
-				Authorization: adminPassphrase,
-			},
-			data: {},
+			const response = await request.post("/api/admin/bios/approve", {
+				headers: {
+					Authorization: adminPassphrase,
+				},
+				data,
+			})
+			expect(response.status()).toBe(400)
+			const responseBody = await response.json()
+			expect(responseBody.message).toBe("Invalid approval request")
 		})
-		expect(response.status()).toBe(400)
-		const data = await response.json()
-		expect(data.message).toBe("Position is required")
-	})
+	}
 
 	test("POST /api/admin/bios/approve returns 404 for non-existent pending bio", async ({
 		request,
@@ -398,7 +412,7 @@ test.describe("Admin Bio Approval API", () => {
 			headers: {
 				Authorization: adminPassphrase,
 			},
-			data: { position: 99999 },
+			data: validApprovalPayload,
 		})
 		expect(response.status()).toBe(404)
 		const data = await response.json()
