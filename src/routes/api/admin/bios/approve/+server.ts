@@ -16,11 +16,10 @@ import {
 	getOptimizedImagePath,
 } from "$lib/server/imageProcessing"
 import { season } from "$data/seasons"
-import * as fs from "node:fs/promises"
-import * as path from "node:path"
 import { createHash } from "node:crypto"
+import { fetchPublishedHistoricalHeadshot } from "$lib/server/bio-headshots"
 
-export const POST = async ({ request }) => {
+export const POST = async ({ request, fetch }) => {
 	// Validate admin access
 	let adminPosition: number
 	try {
@@ -74,9 +73,13 @@ export const POST = async ({ request }) => {
 		let imageBuffer: Buffer
 
 		if (pendingBio.originalImageUrl.startsWith("src/images/")) {
-			// Old headshot from filesystem
-			const fullPath = path.join(process.cwd(), pendingBio.originalImageUrl)
-			imageBuffer = await fs.readFile(fullPath)
+			// Historical headshots are published client assets, not function files.
+			const historicalImage = await fetchPublishedHistoricalHeadshot(
+				pendingBio.originalImageUrl,
+				fetch,
+			)
+			if (!historicalImage) throw new Error("Invalid historical headshot path")
+			imageBuffer = historicalImage
 		} else {
 			// New upload from B2
 			imageBuffer = await downloadFromB2(pendingBio.originalImageUrl)

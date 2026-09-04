@@ -1,8 +1,6 @@
 import { downloadFromB2 } from "$lib/server/b2"
-import { approvedHistoricalHeadshot } from "$lib/server/bio-headshots"
+import { fetchPublishedHistoricalHeadshot } from "$lib/server/bio-headshots"
 import { error } from "@sveltejs/kit"
-import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
 import {
 	individualPassphraseDetails,
 	isAdmin,
@@ -24,7 +22,7 @@ const contentTypes: Record<string, string> = {
 	webp: "image/webp",
 }
 
-export const GET = async ({ request, url }) => {
+export const GET = async ({ request, url, fetch }) => {
 	let auth
 	try {
 		auth = individualPassphraseDetails(request)
@@ -45,11 +43,13 @@ export const GET = async ({ request, url }) => {
 		b2OptimizedImagePath.test(imagePath)
 	) {
 		image = await downloadFromB2(imagePath)
-	} else if (
-		imagePath.startsWith(localImagePrefix) &&
-		approvedHistoricalHeadshot(imagePath.slice(localImagePrefix.length))
-	) {
-		image = await readFile(resolve(imagePath))
+	} else if (imagePath.startsWith(localImagePrefix)) {
+		const historicalImage = await fetchPublishedHistoricalHeadshot(
+			imagePath,
+			fetch,
+		)
+		if (!historicalImage) return error(400, { message: "Invalid image path" })
+		image = historicalImage
 	} else {
 		return error(400, { message: "Invalid image path" })
 	}

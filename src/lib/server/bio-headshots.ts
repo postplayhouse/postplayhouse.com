@@ -45,3 +45,29 @@ export function approvedHistoricalHeadshot(id: string) {
 	if (!hasHistoricalPerson(id)) return
 	return { id, picture: historicalPersonPicture(id)! }
 }
+
+const storedHeadshotPrefix = "src/images/people/"
+
+export function publishedHistoricalHeadshotPath(storedPath: string) {
+	if (!storedPath.startsWith(storedHeadshotPrefix)) return
+	const approved = approvedHistoricalHeadshot(
+		storedPath.slice(storedHeadshotPrefix.length),
+	)
+	if (!approved || storedPath !== `${storedHeadshotPrefix}${approved.id}`) return
+	return `/images/people/${approved.id}`
+}
+
+export async function fetchPublishedHistoricalHeadshot(
+	storedPath: string,
+	fetch: typeof globalThis.fetch,
+): Promise<Buffer | undefined> {
+	const assetPath = publishedHistoricalHeadshotPath(storedPath)
+	if (!assetPath) return
+	const response = await fetch(assetPath)
+	if (!response.ok) {
+		throw new Error(
+			`Published historical headshot returned ${response.status}`,
+		)
+	}
+	return Buffer.from(await response.arrayBuffer())
+}

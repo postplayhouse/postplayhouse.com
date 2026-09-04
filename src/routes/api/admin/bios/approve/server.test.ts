@@ -76,7 +76,8 @@ function request(body: unknown, authorization = "admin") {
 async function post(metadata: unknown = {}) {
 	return POST({
 		request: request({ position: 12, revision: "etag-1", reviewed, metadata }),
-	} as Parameters<typeof POST>[0])
+		fetch: vi.fn<typeof fetch>(),
+	} as unknown as Parameters<typeof POST>[0])
 }
 
 beforeEach(() => {
@@ -178,6 +179,87 @@ describe("POST /api/admin/bios/approve", () => {
 		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
 		expect(mocks.processHeadshotImage).not.toHaveBeenCalled()
 		expect(mocks.uploadBufferToB2).not.toHaveBeenCalled()
+	})
+
+	it("fetches a validated historical headshot from published assets", async () => {
+		mocks.getPendingBio.mockResolvedValue({
+			...pending,
+			originalImageUrl: "src/images/people/2026/jo-arnold.jpg",
+		})
+		const assetFetch = vi.fn<typeof fetch>().mockResolvedValue(
+			new Response(Buffer.from("historical"), { status: 200 }),
+		)
+		const response = await POST({
+			request: request({
+				position: 12,
+				revision: "etag-1",
+				reviewed,
+				metadata: {},
+			}),
+			fetch: assetFetch,
+		} as unknown as Parameters<typeof POST>[0])
+
+		expect(response.status).toBe(200)
+		expect(assetFetch).toHaveBeenCalledWith(
+			"/images/people/2026/jo-arnold.jpg",
+		)
+		expect(mocks.processHeadshotImage).toHaveBeenCalledWith(
+			Buffer.from("historical"),
+		)
+		expect(mocks.downloadFromB2).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		"src/images/people/2026/../../secret.jpg",
+		"src/images/sponsors/logo.png",
+	])("rejects malformed historical path %s before fetch", async (originalImageUrl) => {
+		mocks.getPendingBio.mockResolvedValue({ ...pending, originalImageUrl })
+		const assetFetch = vi.fn<typeof fetch>()
+		const result = POST({
+			request: request({
+				position: 12,
+				revision: "etag-1",
+				reviewed,
+				metadata: {},
+			}),
+			fetch: assetFetch,
+		} as unknown as Parameters<typeof POST>[0])
+
+		await expect(result).rejects.toMatchObject({
+			status: 500,
+			body: {
+				message: "Failed to approve bio: Invalid historical headshot path",
+			},
+		})
+		expect(assetFetch).not.toHaveBeenCalled()
+		expect(mocks.processHeadshotImage).not.toHaveBeenCalled()
+	})
+
+	it("does not process a missing published historical asset", async () => {
+		mocks.getPendingBio.mockResolvedValue({
+			...pending,
+			originalImageUrl: "src/images/people/2026/jo-arnold.jpg",
+		})
+		const result = POST({
+			request: request({
+				position: 12,
+				revision: "etag-1",
+				reviewed,
+				metadata: {},
+			}),
+			fetch: vi
+				.fn<typeof fetch>()
+				.mockResolvedValue(new Response("missing", { status: 404 })),
+		} as unknown as Parameters<typeof POST>[0])
+
+		await expect(result).rejects.toMatchObject({
+			status: 500,
+			body: {
+				message:
+					"Failed to approve bio: Published historical headshot returned 404",
+			},
+		})
+		expect(mocks.processHeadshotImage).not.toHaveBeenCalled()
 	})
 
 	it("uses the once-fetched revision and reports a replacement during processing", async () => {
