@@ -8,6 +8,18 @@ import {
 } from "$lib/server/bioMarkerPositions"
 import type { RequestHandler } from "@sveltejs/kit"
 
+const optimizedImagePath =
+	/^optimized\/(\d{4})\/([A-Za-z0-9][A-Za-z0-9._-]*\.jpg)$/i
+
+export function approvedHeadshotUrl(
+	optimizedImageUrl: string | undefined,
+	year: number,
+): string | undefined {
+	const match = optimizedImageUrl?.match(optimizedImagePath)
+	if (!match || Number(match[1]) !== year) return undefined
+	return `/api/people/${year}/headshots/${encodeURIComponent(match[2])}`
+}
+
 export const GET: RequestHandler = async (req) => {
 	const year = req.params["year"]
 	if (!year) {
@@ -36,7 +48,7 @@ export const GET: RequestHandler = async (req) => {
 		const approvedBios = await listApprovedBios(yearNum)
 		const source = getPeopleYamlSource(year)
 		if (!source) throw new Error(`No checked-in people YAML for ${year}`)
-		mergedPeople = _mergeBiosWithYaml(people, approvedBios, source)
+		mergedPeople = _mergeBiosWithYaml(people, approvedBios, source, yearNum)
 	} catch (e) {
 		// If Blobs fails, fall back to YAML data only
 		console.error("Failed to fetch approved bios:", e)
@@ -63,6 +75,7 @@ export function _mergeBiosWithYaml(
 	yamlPeople: YamlPerson[],
 	approvedBios: ApprovedBio[],
 	yamlSource: string,
+	season: number,
 ): YamlPerson[] {
 	// Create a map of approved bios by position for quick lookup
 	const approvedByPosition = new Map<number, ApprovedBio>()
@@ -91,6 +104,7 @@ export function _mergeBiosWithYaml(
 			if (person) merged.push(person)
 			continue
 		}
+		const imageFile = approvedHeadshotUrl(approvedBio.optimizedImageUrl, season)
 		merged.push({
 			...person,
 			...(approvedBio.groups !== undefined
@@ -105,7 +119,7 @@ export function _mergeBiosWithYaml(
 			production_positions: approvedBio.productionPositions,
 			roles: approvedBio.roles,
 			image_year: approvedBio.imageYear as Date.Year,
-			image_file: approvedBio.optimizedImageUrl,
+			...(imageFile ? { image_file: imageFile } : {}),
 			bio_approved: true,
 		})
 	}

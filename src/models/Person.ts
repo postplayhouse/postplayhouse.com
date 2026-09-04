@@ -32,6 +32,9 @@ class Person {
 	}
 
 	get image() {
+		// Current-season approved headshots are served by the restricted B2 proxy.
+		// Checked-in image_file values remain archive basenames and use the local path.
+		if (this.imageFile?.startsWith("/")) return this.imageFile
 		return this.imageYear
 			? `/images/people/${this.imageYear}/${
 					this.imageFile ||
@@ -70,6 +73,7 @@ class Person {
 				const camelKey = toCamel(key) as keyof Person
 				if (thisKeys.includes(camelKey)) {
 					if (["productionPositions", "roles"].includes(camelKey)) {
+						if (personLike[key] == null) return
 						const value = asserted(
 							personLike[key as "production_positions" | "roles"],
 						)
