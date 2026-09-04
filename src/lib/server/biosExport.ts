@@ -2,12 +2,7 @@ import type { ApprovedBio } from "$lib/server/blobs"
 import { personSchema } from "$data/validation"
 import yaml from "js-yaml"
 import JSZip from "jszip"
-
-const peopleYamlFiles = import.meta.glob<string>("/src/data/people/*.yml", {
-	eager: true,
-	query: "?raw",
-	import: "default",
-})
+import { getPeopleYamlSource } from "$lib/server/bioMarkerPositions"
 
 const zipDate = new Date("1980-01-01T00:00:00.000Z")
 const optimizedImagePath =
@@ -42,7 +37,7 @@ export type ExportImage = {
 }
 
 export function getCheckedInPeopleYaml(year: string): string | undefined {
-	return peopleYamlFiles[`/src/data/people/${year}.yml`]
+	return getPeopleYamlSource(year)
 }
 
 function markerMatches(

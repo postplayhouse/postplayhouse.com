@@ -2,6 +2,10 @@ import { error, json } from "@sveltejs/kit"
 import * as site from "$data/site"
 import data from "$data/_yaml"
 import { listApprovedBios, type ApprovedBio } from "$lib/server/blobs"
+import {
+	getPeopleYamlSource,
+	markerPositionLayout,
+} from "$lib/server/bioMarkerPositions"
 import type { RequestHandler } from "@sveltejs/kit"
 
 export const GET: RequestHandler = async (req) => {
@@ -30,7 +34,9 @@ export const GET: RequestHandler = async (req) => {
 	let mergedPeople = [...people]
 	try {
 		const approvedBios = await listApprovedBios(yearNum)
-		mergedPeople = _mergeBiosWithYaml(people, approvedBios)
+		const source = getPeopleYamlSource(year)
+		if (!source) throw new Error(`No checked-in people YAML for ${year}`)
+		mergedPeople = _mergeBiosWithYaml(people, approvedBios, source)
 	} catch (e) {
 		// If Blobs fails, fall back to YAML data only
 		console.error("Failed to fetch approved bios:", e)
@@ -56,24 +62,36 @@ export const GET: RequestHandler = async (req) => {
 export function _mergeBiosWithYaml(
 	yamlPeople: YamlPerson[],
 	approvedBios: ApprovedBio[],
+	yamlSource: string,
 ): YamlPerson[] {
 	// Create a map of approved bios by position for quick lookup
 	const approvedByPosition = new Map<number, ApprovedBio>()
 	for (const bio of approvedBios) {
+		if (approvedByPosition.has(bio.position)) {
+			throw new Error(
+				`Multiple approved bios exist for position ${bio.position}`,
+			)
+		}
 		approvedByPosition.set(bio.position, bio)
 	}
 
-	return yamlPeople.map((person, index) => {
-		// Position in the system is 1-indexed (index + 1)
-		const position = index + 1
-		const approvedBio = approvedByPosition.get(position)
-
-		if (!approvedBio) {
-			return person
+	const layout = markerPositionLayout(yamlSource, yamlPeople)
+	const markerPositions = new Set(layout.map(({ position }) => position))
+	for (const position of approvedByPosition.keys()) {
+		if (!markerPositions.has(position)) {
+			throw new Error(`No bio marker exists for approved position ${position}`)
 		}
+	}
 
-		// Merge the approved bio data into the YAML person
-		return {
+	const merged: YamlPerson[] = []
+	for (const { position, personIndex } of layout) {
+		const person = personIndex === null ? undefined : yamlPeople[personIndex]
+		const approvedBio = approvedByPosition.get(position)
+		if (!approvedBio) {
+			if (person) merged.push(person)
+			continue
+		}
+		merged.push({
 			...person,
 			...(approvedBio.groups !== undefined
 				? { groups: approvedBio.groups }
@@ -89,6 +107,13 @@ export function _mergeBiosWithYaml(
 			image_year: approvedBio.imageYear as Date.Year,
 			image_file: approvedBio.optimizedImageUrl,
 			bio_approved: true,
-		}
-	})
+		})
+	}
+
+	// Existing source permits only a validated trailing, unmarked section (the board).
+	const occupiedCount = layout.filter(
+		({ personIndex }) => personIndex !== null,
+	).length
+	merged.push(...yamlPeople.slice(occupiedCount))
+	return merged
 }
