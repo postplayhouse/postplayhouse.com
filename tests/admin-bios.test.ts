@@ -206,7 +206,9 @@ test.describe("Admin bio approval UI", () => {
 		})
 		await loadPendingBios(page, admin)
 
-		const ada = page.getByRole("article").filter({ hasText: "Ada Lovelace" })
+		const ada = page.getByRole("article").filter({
+			has: page.getByText("originals/2027/ada-lovelace.jpg"),
+		})
 		await ada.getByLabel("First name").fill("Augusta")
 		await ada.getByRole("checkbox", { name: "staff" }).uncheck()
 		await ada.getByRole("checkbox", { name: "cast" }).check()
@@ -233,7 +235,9 @@ test.describe("Admin bio approval UI", () => {
 		finishApproval()
 
 		await expect(ada).toHaveCount(0)
-		await expect(page.getByRole("status")).toHaveText("Ada Lovelace approved.")
+		await expect(page.getByRole("status")).toHaveText(
+			"Augusta Lovelace approved.",
+		)
 		await expect(page.getByText("1 pending bio")).toBeVisible()
 	})
 
@@ -334,12 +338,17 @@ test.describe("Admin bio approval UI", () => {
 		await expect(complete).toBeVisible()
 		const result = complete.locator("..")
 		await expect(result.getByText(/Purge tag/)).toContainText("succeeded")
-		await expect(result.getByRole("listitem")).toHaveCount(3)
-		await expect(result.getByRole("listitem")).toContainText([
-			"/who/2027/: succeeded (status: simulated)",
-			"/program-bios/: succeeded (status: simulated)",
-			"/api/people/2027.json: succeeded (status: simulated)",
-		])
+		const warmingResults = result.getByRole("listitem")
+		await expect(warmingResults).toHaveCount(3)
+		await expect(warmingResults.nth(0)).toContainText(
+			/api\/people\/2027\.json: succeeded\s+\(status: simulated\)/,
+		)
+		await expect(warmingResults.nth(1)).toContainText(
+			/\/who\/2027\/: succeeded\s+\(status: simulated\)/,
+		)
+		await expect(warmingResults.nth(2)).toContainText(
+			/\/program-bios\/: succeeded\s+\(status: simulated\)/,
+		)
 
 		await page.route("**/api/admin/bios/purge-cache", async (route) => {
 			await route.fulfill({
