@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	checkedInGroups: vi.fn(),
 	downloadFromB2: vi.fn(),
 	uploadBufferToB2: vi.fn(),
+	deleteFileFromB2: vi.fn(),
 	processHeadshotImage: vi.fn(),
 	getOptimizedImagePath: vi.fn(),
 }))
@@ -28,6 +29,7 @@ vi.mock("$lib/server/bioMetadata", () => ({
 vi.mock("$lib/server/b2", () => ({
 	downloadFromB2: mocks.downloadFromB2,
 	uploadBufferToB2: mocks.uploadBufferToB2,
+	deleteFileFromB2: mocks.deleteFileFromB2,
 }))
 vi.mock("$lib/server/imageProcessing", () => ({
 	processHeadshotImage: mocks.processHeadshotImage,
@@ -93,6 +95,10 @@ beforeEach(() => {
 	mocks.downloadFromB2.mockResolvedValue(Buffer.from("original"))
 	mocks.processHeadshotImage.mockResolvedValue(Buffer.from("optimized"))
 	mocks.getOptimizedImagePath.mockReturnValue("optimized/2027/original.jpg")
+	mocks.uploadBufferToB2.mockImplementation((_buffer, key) =>
+		Promise.resolve(key),
+	)
+	mocks.deleteFileFromB2.mockResolvedValue(undefined)
 	mocks.approveBio.mockResolvedValue({
 		status: "applied",
 		bio: { ...pending, ...reviewed },
@@ -280,6 +286,36 @@ describe("POST /api/admin/bios/approve", () => {
 			reviewed,
 			["staff"],
 		)
+		expect(mocks.deleteFileFromB2).toHaveBeenCalledWith(
+			"optimized/2027/original-8323ea433ff6e0e4cfd0.jpg",
+		)
+	})
+
+	it("deletes the optimized image when the approval CAS throws without applying", async () => {
+		mocks.approveBio.mockRejectedValue(new Error("Blob unavailable"))
+
+		await expect(post()).rejects.toMatchObject({ status: 500 })
+		expect(mocks.getApprovalForRevision).toHaveBeenCalledWith(
+			season,
+			12,
+			"etag-1",
+		)
+		expect(mocks.deleteFileFromB2).toHaveBeenCalledWith(
+			"optimized/2027/original-8323ea433ff6e0e4cfd0.jpg",
+		)
+	})
+
+	it("keeps an optimized image referenced by an approval whose response was lost", async () => {
+		mocks.approveBio.mockRejectedValue(new Error("response lost"))
+		mocks.getApprovalForRevision.mockResolvedValue({
+			...pending,
+			...reviewed,
+			optimizedImageUrl:
+				"optimized/2027/original-8323ea433ff6e0e4cfd0.jpg",
+		})
+
+		expect((await post()).status).toBe(200)
+		expect(mocks.deleteFileFromB2).not.toHaveBeenCalled()
 	})
 
 	it("returns an already-applied approval without reprocessing", async () => {

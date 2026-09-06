@@ -5,6 +5,10 @@ const mocks = vi.hoisted(() => ({
 	auth: vi.fn(),
 	save: vi.fn(),
 	upload: vi.fn(),
+	delete: vi.fn(),
+	isReferenced: vi.fn(),
+	getCleanupKeys: vi.fn(),
+	completeCleanup: vi.fn(),
 	validate: vi.fn(),
 	historical: vi.fn(),
 }))
@@ -14,8 +18,14 @@ vi.mock("../passphraseHelpers", () => ({
 vi.mock("$lib/server/blobs", async (original) => ({
 	...(await original<typeof import("$lib/server/blobs")>()),
 	savePendingBio: mocks.save,
+	isOriginalImageReferenced: mocks.isReferenced,
+	getOriginalCleanupKeys: mocks.getCleanupKeys,
+	completeOriginalCleanup: mocks.completeCleanup,
 }))
-vi.mock("$lib/server/b2", () => ({ uploadBufferToB2: mocks.upload }))
+vi.mock("$lib/server/b2", () => ({
+	uploadBufferToB2: mocks.upload,
+	deleteFileFromB2: mocks.delete,
+}))
 vi.mock("$lib/server/imageProcessing", () => ({
 	validateHeadshotUpload: mocks.validate,
 }))
@@ -64,7 +74,11 @@ beforeEach(() => {
 		contentType: "image/jpeg",
 	})
 	mocks.upload.mockImplementation((_b, key) => Promise.resolve(key))
-	mocks.save.mockResolvedValue(undefined)
+	mocks.save.mockResolvedValue([])
+	mocks.delete.mockResolvedValue(undefined)
+	mocks.isReferenced.mockResolvedValue(false)
+	mocks.getCleanupKeys.mockResolvedValue([])
+	mocks.completeCleanup.mockResolvedValue(true)
 })
 
 describe("POST /api/bio-submission/submit", () => {
@@ -219,12 +233,49 @@ describe("POST /api/bio-submission/submit", () => {
 		},
 	)
 
-	it("returns 500 when Blob save throws after one upload", async () => {
+	it("deletes the uploaded image when Blob save fails", async () => {
 		mocks.save.mockRejectedValue(new Error("secret Blob error"))
 		const response = await post(base(true))
 		expect(response.status).toBe(500)
 		expect(mocks.upload).toHaveBeenCalledTimes(1)
+		expect(mocks.delete).toHaveBeenCalledWith(mocks.upload.mock.calls[0][1])
 		expect(await response.text()).not.toContain("secret Blob error")
+	})
+
+	it("does not delete an uploaded image when a lost save response actually persisted it", async () => {
+		mocks.save.mockRejectedValue(new Error("response lost"))
+		mocks.isReferenced.mockResolvedValue(true)
+		mocks.getCleanupKeys.mockResolvedValue([])
+
+		expect((await post(base(true))).status).toBe(200)
+		expect(mocks.delete).not.toHaveBeenCalled()
+	})
+
+	it("deletes and finalizes superseded original cleanup receipts", async () => {
+		mocks.save.mockResolvedValue([
+			"originals/2027/old-a.jpg",
+			"originals/2027/old-b.png",
+		])
+
+		expect((await post(base(true))).status).toBe(200)
+		expect(mocks.delete.mock.calls).toEqual([
+			["originals/2027/old-a.jpg"],
+			["originals/2027/old-b.png"],
+		])
+		expect(mocks.completeCleanup.mock.calls).toEqual([
+			[expect.any(Number), 12, "originals/2027/old-a.jpg"],
+			[expect.any(Number), 12, "originals/2027/old-b.png"],
+		])
+	})
+
+	it("leaves a superseded cleanup receipt retryable when deletion fails", async () => {
+		mocks.save.mockResolvedValue(["originals/2027/old.jpg"])
+		mocks.delete.mockRejectedValue(new Error("B2 unavailable"))
+
+		const response = await post(base(true))
+		expect(response.status).toBe(500)
+		expect(await response.text()).toContain("bio was saved")
+		expect(mocks.completeCleanup).not.toHaveBeenCalled()
 	})
 
 	it("authenticates before form parsing and gives malformed unauthenticated requests no access", async () => {
@@ -258,6 +309,7 @@ describe("POST /api/bio-submission/submit", () => {
 		})
 		mocks.save.mockImplementation(async () => {
 			order.push("save")
+			return []
 		})
 		expect((await post(base(true))).status).toBe(200)
 		expect(order).toEqual(["validate", "upload", "save"])

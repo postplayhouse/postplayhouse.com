@@ -54,10 +54,13 @@ vi.mock("@netlify/blobs", () => ({
 
 import {
 	approveBio,
+	completeOriginalCleanup,
 	getApprovedBio,
 	getApprovedBiosAtPositions,
 	getApprovalForRevision,
+	getOriginalCleanupKeys,
 	getPendingBio,
+	isOriginalImageReferenced,
 	finalizeRejection,
 	listApprovedBios,
 	listPendingBios,
@@ -202,6 +205,76 @@ describe("canonical bio transitions", () => {
 			originalImageUrl: "a.jpg",
 		})
 		expect(await getPendingBio(2027, 7)).toMatchObject(b)
+	})
+
+	it("durably queues only unreferenced superseded original images for cleanup", async () => {
+		const first = {
+			...a,
+			originalImageUrl: "originals/2027/first.jpg",
+		}
+		const second = {
+			...b,
+			originalImageUrl: "originals/2027/second.png",
+		}
+		await savePendingBio(2027, first)
+
+		expect(await savePendingBio(2027, second)).toEqual([
+			"originals/2027/first.jpg",
+		])
+		expect(await getOriginalCleanupKeys(2027, 7)).toEqual([
+			"originals/2027/first.jpg",
+		])
+		expect(
+			await isOriginalImageReferenced(2027, 7, "originals/2027/first.jpg"),
+		).toBe(false)
+		expect(
+			await isOriginalImageReferenced(2027, 7, "originals/2027/second.png"),
+		).toBe(true)
+
+		expect(
+			await completeOriginalCleanup(
+				2027,
+				7,
+				"originals/2027/first.jpg",
+			),
+		).toBe(true)
+		expect(await getOriginalCleanupKeys(2027, 7)).toEqual([])
+	})
+
+	it("never queues a superseded original that remains referenced by the approval", async () => {
+		const original = {
+			...a,
+			originalImageUrl: "originals/2027/approved.jpg",
+		}
+		await savePendingBio(2027, original)
+		const pending = await getPendingBio(2027, 7)
+		await approveBio(2027, pending!, "admin", "optimized.jpg", reviewed, [])
+
+		expect(await savePendingBio(2027, b)).toEqual([])
+		expect(await getOriginalCleanupKeys(2027, 7)).toEqual([])
+		expect(
+			await isOriginalImageReferenced(
+				2027,
+				7,
+				"originals/2027/approved.jpg",
+			),
+		).toBe(true)
+	})
+
+	it("preserves a cleanup receipt across a finalization CAS retry", async () => {
+		await savePendingBio(2027, {
+			...a,
+			originalImageUrl: "originals/2027/old.jpg",
+		})
+		await savePendingBio(2027, b)
+		mock.store.setJSON.mockClear()
+		mock.store.setJSON.mockResolvedValueOnce({ modified: false, etag: "race" })
+
+		expect(
+			await completeOriginalCleanup(2027, 7, "originals/2027/old.jpg"),
+		).toBe(true)
+		expect(mock.store.setJSON).toHaveBeenCalledTimes(2)
+		expect(await getOriginalCleanupKeys(2027, 7)).toEqual([])
 	})
 
 	it("retries a conflicted save against the concurrent canonical state", async () => {

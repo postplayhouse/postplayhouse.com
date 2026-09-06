@@ -1,7 +1,13 @@
 import { json } from "@sveltejs/kit"
 import { individualPassphraseDetails } from "../passphraseHelpers"
-import { pendingBioSchema, savePendingBio } from "$lib/server/blobs"
-import { uploadBufferToB2 } from "$lib/server/b2"
+import {
+	completeOriginalCleanup,
+	getOriginalCleanupKeys,
+	isOriginalImageReferenced,
+	pendingBioSchema,
+	savePendingBio,
+} from "$lib/server/blobs"
+import { deleteFileFromB2, uploadBufferToB2 } from "$lib/server/b2"
 import { approvedHistoricalHeadshot } from "$lib/server/bio-headshots"
 import { validateHeadshotUpload } from "$lib/server/imageProcessing"
 import * as site from "$data/site"
@@ -130,6 +136,7 @@ export const POST = async ({ request }) => {
 	}
 
 	let pendingBio = parsed.pendingBio
+	let uploadedKey: string | undefined
 	if (parsed.imageFile) {
 		let validatedImage: Awaited<ReturnType<typeof validateHeadshotUpload>>
 		try {
@@ -139,13 +146,14 @@ export const POST = async ({ request }) => {
 		}
 		const key = `originals/${site.season}/${randomUUID()}.${validatedImage.extension}`
 		try {
-			const uploadedKey = await uploadBufferToB2(
+			const returnedKey = await uploadBufferToB2(
 				validatedImage.buffer,
 				key,
 				validatedImage.contentType,
 			)
-			if (uploadedKey !== key)
+			if (returnedKey !== key)
 				throw new Error("B2 returned an unexpected image key")
+			uploadedKey = key
 		} catch (err) {
 			console.error("B2 upload error:", err)
 			return json(
@@ -162,14 +170,75 @@ export const POST = async ({ request }) => {
 		})
 	}
 
+	let cleanupKeys: string[]
 	try {
-		await savePendingBio(site.season, pendingBio)
+		cleanupKeys = await savePendingBio(site.season, pendingBio)
 	} catch (err) {
 		console.error("Blobs save error:", err)
+		if (uploadedKey) {
+			try {
+				if (
+					await isOriginalImageReferenced(
+						site.season,
+						pendingBio.position,
+						uploadedKey,
+					)
+				) {
+					// A conditional write can succeed remotely even if its response is lost.
+					cleanupKeys = await getOriginalCleanupKeys(
+						site.season,
+						pendingBio.position,
+					)
+				} else {
+					await deleteFileFromB2(uploadedKey)
+					return json(
+						{
+							error: "Save Failed",
+							message: "Failed to save bio. Please try again.",
+						},
+						{ status: 500 },
+					)
+				}
+			} catch (cleanupError) {
+				console.error("B2 cleanup error after Blob save failure:", cleanupError)
+				return json(
+					{
+						error: "Save Failed",
+						message: "Failed to save bio. Please try again.",
+					},
+					{ status: 500 },
+				)
+			}
+		} else {
+			return json(
+				{
+					error: "Save Failed",
+					message: "Failed to save bio. Please try again.",
+				},
+				{ status: 500 },
+			)
+		}
+	}
+
+	try {
+		for (const key of cleanupKeys) {
+			await deleteFileFromB2(key)
+			if (
+				!(await completeOriginalCleanup(
+					site.season,
+					pendingBio.position,
+					key,
+				))
+			)
+				throw new Error("Superseded image became referenced during cleanup")
+		}
+	} catch (err) {
+		console.error("Superseded B2 cleanup error:", err)
 		return json(
 			{
-				error: "Save Failed",
-				message: "Failed to save bio. Please try again.",
+				error: "Cleanup Failed",
+				message:
+					"Your bio was saved, but an older headshot could not be cleaned up. Please try again.",
 			},
 			{ status: 500 },
 		)

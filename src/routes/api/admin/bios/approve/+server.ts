@@ -10,7 +10,11 @@ import {
 } from "$lib/server/blobs"
 import { approveBioRequestSchema } from "$lib/bios"
 import { checkedInGroups } from "$lib/server/bioMetadata"
-import { downloadFromB2, uploadBufferToB2 } from "$lib/server/b2"
+import {
+	deleteFileFromB2,
+	downloadFromB2,
+	uploadBufferToB2,
+} from "$lib/server/b2"
 import {
 	processHeadshotImage,
 	getOptimizedImagePath,
@@ -18,6 +22,17 @@ import {
 import { season } from "$data/seasons"
 import { createHash } from "node:crypto"
 import { fetchPublishedHistoricalHeadshot } from "$lib/server/bio-headshots"
+
+async function recoverApprovalOrDelete(
+	position: number,
+	revision: string,
+	optimizedPath: string,
+) {
+	const priorApproval = await getApprovalForRevision(season, position, revision)
+	if (priorApproval?.optimizedImageUrl === optimizedPath) return priorApproval
+	await deleteFileFromB2(optimizedPath)
+	return null
+}
 
 export const POST = async ({ request, fetch }) => {
 	// Validate admin access
@@ -104,19 +119,54 @@ export const POST = async ({ request, fetch }) => {
 			/\.jpg$/,
 			`-${revisionToken}.jpg`,
 		)
-		await uploadBufferToB2(optimizedBuffer, optimizedPath, "image/jpeg")
+		const uploadedPath = await uploadBufferToB2(
+			optimizedBuffer,
+			optimizedPath,
+			"image/jpeg",
+		)
+		if (uploadedPath !== optimizedPath)
+			throw new Error("B2 returned an unexpected optimized image key")
 
 		// Step 4: Move bio to approved status
 		const approvedBy = `admin-position-${adminPosition}`
-		const approvedBio = await approveBio(
-			season,
-			pendingBio,
-			approvedBy,
-			optimizedPath,
-			body.reviewed,
-			body.metadata.groups ?? checkedInGroups(season, bioPosition),
-		)
+		let approvedBio: Awaited<ReturnType<typeof approveBio>>
+		try {
+			approvedBio = await approveBio(
+				season,
+				pendingBio,
+				approvedBy,
+				optimizedPath,
+				body.reviewed,
+				body.metadata.groups ?? checkedInGroups(season, bioPosition),
+			)
+		} catch (cause) {
+			const recovered = await recoverApprovalOrDelete(
+				bioPosition,
+				pendingBio.revision,
+				optimizedPath,
+			)
+			if (recovered) {
+				return json({
+					success: true,
+					bio: recovered,
+					optimizedImageUrl: recovered.optimizedImageUrl,
+				})
+			}
+			throw cause
+		}
 		if (!approvedBio) {
+			const recovered = await recoverApprovalOrDelete(
+				bioPosition,
+				pendingBio.revision,
+				optimizedPath,
+			)
+			if (recovered) {
+				return json({
+					success: true,
+					bio: recovered,
+					optimizedImageUrl: recovered.optimizedImageUrl,
+				})
+			}
 			return json(
 				{ message: "Pending bio changed; approval was not applied" },
 				{ status: 409 },

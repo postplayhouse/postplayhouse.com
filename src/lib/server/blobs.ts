@@ -50,6 +50,7 @@ const pendingBioReadSchema = z
 const stateSchema = z.strictObject({
 	approved: approvedBioSchema.optional(),
 	pending: pendingBioReadSchema.optional(),
+	originalCleanupKeys: z.array(z.string()).optional(),
 	approvedFromRevision: z.string().optional(),
 	rejectedRevision: z.string().optional(),
 	rejectionReceipt: z
@@ -67,6 +68,14 @@ const stateSchema = z.strictObject({
 		.optional(),
 })
 type BioState = z.infer<typeof stateSchema>
+
+function ownedOriginalKey(season: number, value: string): string | undefined {
+	const prefix = `originals/${season}/`
+	const name = value.startsWith(prefix) ? value.slice(prefix.length) : ""
+	return /^[A-Za-z0-9_-]+\.(?:avif|gif|heif|jpeg|jpg|png|webp)$/i.test(name)
+		? `${prefix}${name}`
+		: undefined
+}
 
 function getBiosStore() {
 	return isProduction() && !isTest()
@@ -128,20 +137,83 @@ async function ensureState(season: number, position: number) {
 export async function savePendingBio(
 	season: number,
 	bio: PendingBio,
-): Promise<void> {
+): Promise<string[]> {
 	const validatedBio = pendingBioSchema.parse(bio)
 	const store = getBiosStore()
 	for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
 		const current = await ensureState(season, validatedBio.position)
-		const next = { ...(current?.state ?? {}), pending: validatedBio }
+		const state = current?.state ?? {}
+		const displacedKey = state.pending
+			? ownedOriginalKey(season, state.pending.originalImageUrl)
+			: undefined
+		const cleanupKeys = [...(state.originalCleanupKeys ?? [])]
+		if (
+			displacedKey &&
+			displacedKey !== validatedBio.originalImageUrl &&
+			displacedKey !== state.approved?.originalImageUrl &&
+			!cleanupKeys.includes(displacedKey)
+		)
+			cleanupKeys.push(displacedKey)
+		const next = {
+			...state,
+			pending: validatedBio,
+			...(cleanupKeys.length ? { originalCleanupKeys: cleanupKeys } : {}),
+		}
 		const result = await store.setJSON(
 			stateKey(season, validatedBio.position),
 			next,
 			current ? { onlyIfMatch: current.revision } : { onlyIfNew: true },
 		)
-		if (result.modified) return
+		if (result.modified) return cleanupKeys
 	}
 	throw new Error("Could not save pending bio after repeated conflicts")
+}
+
+export async function getOriginalCleanupKeys(
+	season: number,
+	position: number,
+): Promise<string[]> {
+	return [...((await ensureState(season, position))?.state.originalCleanupKeys ?? [])]
+}
+
+export async function isOriginalImageReferenced(
+	season: number,
+	position: number,
+	key: string,
+): Promise<boolean> {
+	const state = (await ensureState(season, position))?.state
+	return (
+		state?.pending?.originalImageUrl === key ||
+		state?.approved?.originalImageUrl === key
+	)
+}
+
+export async function completeOriginalCleanup(
+	season: number,
+	position: number,
+	key: string,
+): Promise<boolean> {
+	const store = getBiosStore()
+	for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+		const current = await ensureState(season, position)
+		if (!current?.state.originalCleanupKeys?.includes(key)) return true
+		if (
+			current.state.pending?.originalImageUrl === key ||
+			current.state.approved?.originalImageUrl === key
+		)
+			return false
+		const remaining = current.state.originalCleanupKeys.filter(
+			(value) => value !== key,
+		)
+		const { originalCleanupKeys: _cleanup, ...rest } = current.state
+		const result = await store.setJSON(
+			stateKey(season, position),
+			remaining.length ? { ...rest, originalCleanupKeys: remaining } : rest,
+			{ onlyIfMatch: current.revision },
+		)
+		if (result.modified) return true
+	}
+	throw new Error("Could not finalize original image cleanup after conflicts")
 }
 
 export async function getPendingBio(
@@ -182,14 +254,7 @@ export async function rejectBio(
 	// bio must remain reviewable until that older workflow is finalized.
 	if (current.state.rejectionReceipt) return null
 	const bio = current.state.pending
-	const expectedPrefix = `originals/${season}/`
-	const name = bio.originalImageUrl.startsWith(expectedPrefix)
-		? bio.originalImageUrl.slice(expectedPrefix.length)
-		: ""
-	const cleanupKey =
-		/^[A-Za-z0-9_-]+\.(?:avif|gif|heif|jpeg|jpg|png|webp)$/i.test(name)
-			? `${expectedPrefix}${name}`
-			: undefined
+	const cleanupKey = ownedOriginalKey(season, bio.originalImageUrl)
 	const receipt = {
 		revision,
 		...(cleanupKey ? { cleanupKey } : {}),
