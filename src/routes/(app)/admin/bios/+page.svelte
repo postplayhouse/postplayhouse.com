@@ -61,6 +61,7 @@
 	let rejectionReason = $state("")
 	let rejectionButton: HTMLButtonElement | undefined
 	let rejectionHeading: HTMLHeadingElement | undefined = $state()
+	let restoreRejectionFocus = false
 	let purgePending = $state(false)
 	let purgeResult: PurgeResult | undefined = $state()
 	let purgeMessage = $state("")
@@ -307,9 +308,14 @@
 	}
 
 	async function closeRejection(returnFocus = true) {
+		restoreRejectionFocus = returnFocus
 		rejectionBio = undefined
 		await tick()
-		if (returnFocus) rejectionButton?.focus()
+	}
+
+	function rejectionClosed() {
+		if (restoreRejectionFocus) rejectionButton?.focus()
+		restoreRejectionFocus = false
 	}
 
 	function handleModalKeydown(event: KeyboardEvent) {
@@ -706,6 +712,9 @@
 
 {#if rejectionBio}
 	<Modal
+		inertBackground
+		trapFocus
+		onClosed={rejectionClosed}
 		onClose={() =>
 			actionByPosition[rejectionBio!.position] ? undefined : closeRejection()}
 	>

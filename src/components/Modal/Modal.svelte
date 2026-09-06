@@ -7,14 +7,23 @@
 
 	interface Props {
 		onClose?: () => void
+		onClosed?: () => void
+		inertBackground?: boolean
+		trapFocus?: boolean
 		children?: import("svelte").Snippet
 	}
 
-	let { children, onClose }: Props = $props()
+	let {
+		children,
+		onClose,
+		onClosed,
+		inertBackground = false,
+		trapFocus = false,
+	}: Props = $props()
 
 	let ref: LifecycleRef<HTMLDivElement> = $state({ current: null })
 
-	mountInPortal(ref, "modal")
+	mountInPortal(ref, "modal", inertBackground, onClosed)
 </script>
 
 <Freeze />
@@ -23,7 +32,7 @@
 elsewhere in the DOM via `onMount` -->
 <div class="hidden">
 	<div bind:this={ref.current} transition:fade={{ duration: 200 }}>
-		<ModalBase {onClose}>
+		<ModalBase {onClose} {trapFocus}>
 			{@render children?.()}
 		</ModalBase>
 	</div>

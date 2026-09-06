@@ -263,9 +263,26 @@ test.describe("Admin bio approval UI", () => {
 			"This permanently deletes the pending submission and cannot be undone.",
 		)
 		await expect(dialog).toContainText("admin Basecamp chat")
+		expect(
+			await page.locator("body > :not(.modal)").evaluateAll((elements) =>
+				elements.every((element) => (element as HTMLElement).inert),
+			),
+		).toBe(true)
+		const close = page.getByRole("button", { name: "Close" })
+		const cancel = dialog.getByRole("button", { name: "Cancel" })
+		await cancel.focus()
+		await page.keyboard.press("Tab")
+		await expect(close).toBeFocused()
+		await page.keyboard.press("Shift+Tab")
+		await expect(cancel).toBeFocused()
 		await page.keyboard.press("Escape")
 		await expect(dialog).toHaveCount(0)
 		await expect(rejectButton).toBeFocused()
+		expect(
+			await page.locator("body > :not(.modal)").evaluateAll((elements) =>
+				elements.every((element) => !(element as HTMLElement).inert),
+			),
+		).toBe(true)
 
 		await rejectButton.click()
 		await page.getByLabel("Reason (optional)").fill("  Please revise.  ")

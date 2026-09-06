@@ -236,8 +236,23 @@ describe("admin bio approvals page", () => {
 		)
 		await fireEvent.click(view.getByRole("button", { name: "Reject" }))
 
-		expect(view.getByRole("dialog")).toHaveTextContent("permanently deletes")
-		expect(view.getByRole("dialog")).toHaveTextContent("Basecamp")
+		const dialog = view.getByRole("dialog")
+		expect(dialog).toHaveTextContent("permanently deletes")
+		expect(dialog).toHaveTextContent("Basecamp")
+		const background = Array.from(document.body.children).filter(
+			(element): element is HTMLElement =>
+				element instanceof HTMLElement && !element.classList.contains("modal"),
+		)
+		expect(background.length).toBeGreaterThan(0)
+		expect(background.every((element) => element.inert)).toBe(true)
+
+		const close = view.getByRole("button", { name: "Close" })
+		const cancel = view.getByRole("button", { name: "Cancel" })
+		cancel.focus()
+		await fireEvent.keyDown(cancel, { key: "Tab" })
+		expect(close).toHaveFocus()
+		await fireEvent.keyDown(close, { key: "Tab", shiftKey: true })
+		expect(cancel).toHaveFocus()
 		await fireEvent.input(view.getByLabelText("Reason (optional)"), {
 			target: { value: "  Please revise.  " },
 		})

@@ -25,21 +25,40 @@ export type LifecycleRef<T> = { current: T | null }
 export function mountInPortal(
 	ref: LifecycleRef<HTMLElement>,
 	portalClassName: string,
+	inertBackground = false,
+	onUnmount?: () => void,
 ) {
 	if (browser)
 		onMount(function createPortal() {
 			const portal = document.createElement("div")
+			const priorInert = new Map<HTMLElement, boolean>()
+			const makeBackgroundInert = () => {
+				if (!inertBackground) return
+				for (const child of document.body.children) {
+					if (!(child instanceof HTMLElement) || child === portal) continue
+					if (!priorInert.has(child)) priorInert.set(child, child.inert)
+					child.inert = true
+				}
+			}
 
 			portal.className = portalClassName
 			document.body.appendChild(portal)
 			portal.appendChild(ref.current as HTMLElement)
+			makeBackgroundInert()
+			const observer = inertBackground
+				? new MutationObserver(makeBackgroundInert)
+				: undefined
+			observer?.observe(document.body, { childList: true })
 
 			return () => {
+				observer?.disconnect()
+				for (const [element, inert] of priorInert) element.inert = inert
 				try {
 					document.body.removeChild(portal)
 				} catch {
 					//
 				}
+				onUnmount?.()
 			}
 		})
 }
