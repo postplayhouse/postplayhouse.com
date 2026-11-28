@@ -65,6 +65,15 @@
 		</p>
 	</div>
 
+	<nav
+		aria-label="Policies"
+		class="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm"
+	>
+		<a class="link-green" href="/policies/">Ticket & Sales Policy</a>
+		<a class="link-green" href="/terms/">Terms of Use</a>
+		<a class="link-green" href="/privacy/">Privacy Policy</a>
+	</nav>
+
 	<div class="mt-4 text-center">
 		This site is the result of a
 		<a class="link-green" href="http://happycollision.com"> Happy Collision </a>

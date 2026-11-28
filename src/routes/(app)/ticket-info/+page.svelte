@@ -1,6 +1,5 @@
 <script lang="ts">
 	import SeatingChart from "$components/SeatingChart.svelte"
-	import TicketPolicy from "$components/TicketPolicy.md"
 	import Mailer from "$components/Mailer.svelte"
 	import Modal from "$components/Modal/Modal.svelte"
 	import * as site from "$data/site"
@@ -18,6 +17,36 @@
 </script>
 
 <div class="via-markdown">
+	<section class="mb-6 rounded-sm bg-green-100 p-4 dark:bg-green-950">
+		<h2 class="h2 mb-2">Good to know before you buy</h2>
+		<ul class="space-y-1">
+			<li>
+				<strong>All sales are final.</strong> We don't give refunds or exchanges.
+				If we cancel a performance, we'll contact you about a refund or exchange.
+			</li>
+			<li>
+				<strong>You need a park entry permit to park.</strong> The theatre is in
+				Fort Robinson State Park, which requires a Nebraska park entry permit, and
+				it isn't included in your ticket. Permits may be purchased at the theatre
+				within 30 minutes of show times, or at the Fort Robinson Lodge. See Parking
+				below.
+			</li>
+			<li>
+				<strong>Arrive at least 10 minutes early.</strong> When a show is sold out,
+				a seat that's still empty 10 minutes before curtain may be given to someone
+				on the waiting list.
+			</li>
+			<li>
+				<strong>Subscriptions expire at the end of their season.</strong> Unused
+				shows aren't refunded, so reserve your seats early.
+			</li>
+		</ul>
+		<p>
+			For the full details, see our
+			<a class="link-green" href="/policies/">Ticket &amp; Sales Policy</a>.
+		</p>
+	</section>
+
 	<p>
 		Ticket sales for every summer season begin in the fall. Check back here for
 		on-sale date announcements, or <button
@@ -151,8 +180,6 @@
 	<h2 class="h2 mt-4 mb-2">Seating Chart</h2>
 
 	<SeatingChart />
-
-	<TicketPolicy />
 
 	<ParkingNotice />
 </div>

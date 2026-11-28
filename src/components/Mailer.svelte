@@ -93,6 +93,11 @@
 					class="button"
 				/>
 			</div>
+			<p class="consent">
+				By joining, you agree to our
+				<a class="link-green" href="/privacy/">Privacy Policy</a>. Unsubscribe
+				anytime.
+			</p>
 		</div>
 	</form>
 </div>
@@ -286,6 +291,10 @@
     padding: 0.5em 0;
   }
  */
+	#mc_embed_signup .consent {
+		clear: both;
+		font-size: 0.875rem;
+	}
 	#mc-embedded-subscribe {
 		clear: both;
 		width: auto;
