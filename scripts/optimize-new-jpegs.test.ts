@@ -73,7 +73,8 @@ describe("optimizeNewJpegs", () => {
 		expect(readFileSync(added)).toEqual(optimizedBytes)
 		expect(git(repo, "rev-parse", ":added.JPEG")).toBe(optimizedIndex)
 		expect((await sharp(added).metadata()).width).toBe(320)
-	})
+		// Runs git and MozJPEG twice; shared Netlify builders have taken over 5s.
+	}, 60_000)
 
 	test("allows the raw bio-submission commit to skip JPEG optimization", async () => {
 		const repo = mkdtempSync(join(tmpdir(), "optimize-new-jpegs-bio-"))

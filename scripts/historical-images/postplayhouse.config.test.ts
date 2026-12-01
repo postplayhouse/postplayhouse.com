@@ -89,7 +89,8 @@ it("derives the exact Post Playhouse archive and live globs from one season valu
 			expect(generatedLiveImages()).toContain(
 				`${name}: ${JSON.stringify(value)}`,
 			)
-}, 10_000)
+	// Scans the whole image archive; shared Netlify builders have taken over 10s.
+}, 60_000)
 
 it("tolerates missing years and rejects directories newer than the configured season", async () => {
 	const root = await mkdtemp(join(tmpdir(), "postplayhouse-artifact-config-"))
