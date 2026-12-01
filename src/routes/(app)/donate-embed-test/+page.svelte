@@ -2,7 +2,7 @@
 	// Unlinked page for checking the box office donation embed in production.
 	// `?host=staging` frames the staging box office instead.
 	import { onMount } from "svelte"
-	import DonateEmbedBtn from "$components/DonateEmbed/DonateEmbedBtn.svelte"
+	import DonateBtn from "$components/DonateBtn.svelte"
 	import {
 		donateEmbedUrl,
 		parseDonateEmbedHost,
@@ -28,11 +28,11 @@
 	<h1 class="h1">Donation embed test</h1>
 	<p>
 		This page is not linked anywhere. It checks the box office donation form
-		inside a modal before the site's Donate buttons switch to it.
+		inside a modal, the same one the site's Donate buttons open.
 	</p>
 	<p>Framing: <code>{donateEmbedUrl(host)}</code></p>
 
-	<DonateEmbedBtn {host} onDone={() => (doneReceived = true)} />
+	<DonateBtn {host} onDone={() => (doneReceived = true)} />
 
 	{#if doneReceived}
 		<p data-testid="done-received">The box office reported a completed gift.</p>
