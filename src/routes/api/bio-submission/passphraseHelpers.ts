@@ -6,7 +6,11 @@ const passphraseListEnv = env["INDIVIDUAL_PASSPHRASES_LIST"]
 export function individualPassphraseDetails(request: Request) {
 	assert(passphraseListEnv, "No passphrase list found in ENV")
 
-	const passphrase = sanitizedPassphrase(request.headers.get("Authorization"))
+	const passphrase = sanitizedPassphrase(
+		request.headers.get("Authorization") ?? "",
+	)
+	if (!passphrase) return { correct: false } as const
+
 	const idx = passphraseListEnv
 		.split(",")
 		.map(sanitizedPassphrase)
