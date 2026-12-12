@@ -3,29 +3,34 @@
 Source: Brooke's November 10, 2026 "60th Anniversary Logos" email, standard PDF
 https://drive.google.com/file/d/1BYkEOx93H3MPxnOn93DRP9c4p8gX8AoD/view
 
-Run: uv run --with pymupdf==2.1 scripts/recompose-anniversary-logo.py
+Run: uv run --with pymupdf==2.1 --with pillow==13.0.0 scripts/recompose-anniversary-logo.py
 SVGO 4.0.0 is fetched through pnpm; no project dependencies are changed.
 The letterforms and numeral glitter are original PDF paths in original positions.
 The surrounding rays retain the site's separately animated, center-to-edge fade.
 The numeral retains the PDF's compositing layers and embedded opacity masks.
 Its own SVG image document keeps those masks working in WebKit; referencing the
 masked group through an external <use> incorrectly reveals the highlight box.
+The central glint bakes its mask into a PNG, which Safari cannot drop.
 """
 
 import json
 import re
 import subprocess
 import xml.etree.ElementTree as ET
+from base64 import b64decode, b64encode
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pymupdf
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/images/branding/anniversary-60-standard.pdf"
 SVG = "http://www.w3.org/2000/svg"
+XLINK = "http://www.w3.org/1999/xlink"
 ET.register_namespace("", SVG)
 
 
@@ -67,19 +72,36 @@ def numeral(source, include_glint=True):
 
 
 def numeral_glint(source):
-    # Keep the glow's luminance mask inside its own image document for WebKit.
-    root = element("svg", viewBox="63.0759 89.4968 13.6492 16.3212")
-    defs = element("defs")
-    root.append(defs)
-    append_paths(
-        defs,
-        *(
-            node
-            for node in source[0]
-            if node.get("id") in {"mask_30_contents", "mask_30", "clip_33"}
-        ),
+    # Safari intermittently drops the glow's luminance mask, even in its own
+    # image document, and reveals the whole highlight rectangle. Bake the mask
+    # into the glow's alpha instead: 75% white, as opaque as the mask is bright.
+    defs = {node.get("id"): node for node in source[0]}
+    placement = deepcopy(defs["mask_30_contents"][1][1][0])
+    jpeg = placement[0].get(f"{{{XLINK}}}href").split(",", 1)[1]
+    luminance = Image.open(BytesIO(b64decode(jpeg))).convert("RGB")
+    alpha = luminance.convert("L", (0.2125, 0.7154, 0.0721, 0))
+    glow = Image.new("LA", alpha.size, 255)
+    glow.putalpha(alpha.point(lambda value: round(value * 0.75)))
+    png = BytesIO()
+    glow.save(png, "PNG", optimize=True)
+    placement[0].set(
+        f"{{{XLINK}}}href",
+        "data:image/png;base64," + b64encode(png.getvalue()).decode(),
     )
-    append_paths(root, *source[1][4][1:3])
+    highlight = source[1][4][1][0][0][0][0]
+    rectangle = element("clipPath", id="glint-highlight")
+    rectangle.append(
+        element("path", d=highlight.get("d"), transform=highlight.get("transform"))
+    )
+
+    root = element("svg", viewBox="63.0759 89.4968 13.6492 16.3212")
+    root.append(element("defs"))
+    root[0].extend([deepcopy(defs["clip_33"]), rectangle])
+    clipped = element("g", **{"clip-path": "url(#clip_33)"})
+    clipped.append(element("g", **{"clip-path": "url(#glint-highlight)"}))
+    clipped[0].append(placement)
+    root.append(clipped)
+    append_paths(root, source[1][4][2])
     return root
 
 
