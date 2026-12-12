@@ -86,7 +86,7 @@ test("site header layout stays stable across color themes", async ({
 }) => {
 	await page.emulateMedia({ reducedMotion: "reduce" })
 	const positions = () =>
-		page.locator("header, nav, main").evaluateAll((elements) =>
+		page.locator("header, nav.main-nav, main").evaluateAll((elements) =>
 			elements.map((element) => {
 				const { x, y, width, height } = element.getBoundingClientRect()
 				return {
@@ -98,7 +98,9 @@ test("site header layout stays stable across color themes", async ({
 			}),
 		)
 	const navigationColor = () =>
-		page.locator("nav").evaluate((element) => getComputedStyle(element).color)
+		page
+			.locator("nav.main-nav")
+			.evaluate((element) => getComputedStyle(element).color)
 	for (const width of [390, 1280]) {
 		await page.setViewportSize({ width, height: 900 })
 		for (const path of ["/", "/media"]) {
@@ -116,7 +118,7 @@ test("site header layout stays stable across color themes", async ({
 			await page.emulateMedia({ colorScheme: "dark" })
 			await expect.poll(navigationColor).not.toBe(lightColor)
 			expect(await positions()).toEqual(lightPositions)
-			for (const link of await page.locator("nav a").all()) {
+			for (const link of await page.locator("nav.main-nav a").all()) {
 				await link.click({ trial: true })
 			}
 			await page.emulateMedia({ colorScheme: "light" })
