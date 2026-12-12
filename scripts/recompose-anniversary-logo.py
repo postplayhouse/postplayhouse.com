@@ -8,9 +8,9 @@ SVGO 4.0.0 is fetched through pnpm; no project dependencies are changed.
 The letterforms and numeral glitter are original PDF paths in original positions.
 The surrounding rays retain the site's separately animated, center-to-edge fade.
 The numeral retains the PDF's compositing layers and embedded opacity masks.
-Its own SVG image document keeps those masks working in WebKit; referencing the
-masked group through an external <use> incorrectly reveals the highlight box.
-The central glint bakes its mask into a PNG, which Safari cannot drop.
+Referencing the masked group through an external <use> makes WebKit reveal the
+highlight box, so the numeral is its own SVG image document. Safari still drops
+the central glint's mask intermittently there, so the glint bakes it into a PNG.
 """
 
 import json
@@ -78,8 +78,8 @@ def numeral_glint(source):
     defs = {node.get("id"): node for node in source[0]}
     placement = deepcopy(defs["mask_30_contents"][1][1][0])
     jpeg = placement[0].get(f"{{{XLINK}}}href").split(",", 1)[1]
-    luminance = Image.open(BytesIO(b64decode(jpeg))).convert("RGB")
-    alpha = luminance.convert("L", (0.2125, 0.7154, 0.0721, 0))
+    rgb = Image.open(BytesIO(b64decode(jpeg))).convert("RGB")
+    alpha = rgb.convert("L", (0.2125, 0.7154, 0.0721, 0))
     glow = Image.new("LA", alpha.size, 255)
     glow.putalpha(alpha.point(lambda value: round(value * 0.75)))
     png = BytesIO()
