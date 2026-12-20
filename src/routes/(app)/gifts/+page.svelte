@@ -3,8 +3,8 @@
 	import { dateIsBetween } from "$helpers"
 	const title = "Gifts"
 
-	const now_year = new Date().getFullYear()
-	const is_holidays = dateIsBetween(`10/01/${now_year}`, `12/15/${now_year}`)
+	// The box office's free printed-card offer ends February 28, 2027.
+	const mailingOffered = dateIsBetween("10/01/2026", "02/28/2027")
 </script>
 
 <svelte:head>
@@ -13,7 +13,7 @@
 
 <h1 class="h1">{title}</h1>
 
-{#if is_holidays}
+{#if mailingOffered}
 	<div
 		class="my-4 space-y-1.5 border-2 border-green-800 bg-green-100 p-4 dark:bg-green-900"
 	>
@@ -21,12 +21,13 @@
 
 		<p>
 			No matter when you purchase a Season Subscription or Gift Certificate, you
-			can always print its card from the downloadable files below. During our
-			mailing dates, you can also ask for a printed card from your account at
-			our <a class="link-green" href={site.ticketsLink}>Online Box Office</a>.
-			We'll mail it straight to the recipient, or to you so you can hand it out
-			yourself. Each card comes in its own white mailing envelope with a brown
-			kraft inner envelope.
+			can always print its card from the downloadable files below. Through
+			February 28, 2027, you can also ask for a free printed card from your
+			account at our <a class="link-green" href={site.ticketsLink}
+				>Online Box Office</a
+			>. We'll mail it straight to the recipient, or to you so you can hand it
+			out yourself. Each card comes in its own white mailing envelope with a
+			brown kraft inner envelope.
 		</p>
 	</div>
 {/if}
