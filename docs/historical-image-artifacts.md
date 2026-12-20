@@ -174,7 +174,7 @@ restore trust boundary: every downloaded byte is checked by SHA-256 and length.
 ## Commands
 
 ```sh
-# Verify the exact 650-source / 652-profile discovery graph.
+# Verify the exact 648-source / 650-profile discovery graph.
 pnpm images:historical:discover
 
 # Offline, non-mutating readiness diagnostics. Counts are explicitly unverified.

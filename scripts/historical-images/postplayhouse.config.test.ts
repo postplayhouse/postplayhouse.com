@@ -73,8 +73,8 @@ it("extracts paired image components and rejects unresolved occurrences with loc
 it("derives the exact Post Playhouse archive and live globs from one season value", async () => {
 	const config = await postPlayhouseArtifactConfig(process.cwd())
 	const sources = await discoverArtifactSources(process.cwd(), config)
-	expect(new Set(sources.map(({ path }) => path))).toHaveLength(650)
-	expect(sources).toHaveLength(652)
+	expect(new Set(sources.map(({ path }) => path))).toHaveLength(648)
+	expect(sources).toHaveLength(650)
 	expect(sources.some(({ path }) => path.endsWith(".JPG"))).toBe(false)
 	expect(sources.some(({ path }) => path.includes(`/${season}/`))).toBe(false)
 	expect(
